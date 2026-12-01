@@ -228,6 +228,16 @@ def unchanged(model, state):
     return all(torch.equal(v, state[k]) for k, v in model.state_dict().items())
 
 
+def test_refine_past_a_solver_limit_raises():
+    """The larger model is checked like any other when it is built: cutn has
+    no network for 12 pz reps, and nothing else is run in its place."""
+    model = make_model("pz_encoding", 11, solver="cutn")
+    before = {k: v.clone() for k, v in model.state_dict().items()}
+    with pytest.raises(ValueError, match="solver='cutn' supports reps <= 11"):
+        model.refine(12)
+    assert unchanged(model, before)
+
+
 @pytest.mark.parametrize("p_dims", [(2, 4), (4, 2)], ids=["2to4", "4to2"])
 def test_real_with_frozen_preacts_cannot_add_reps(p_dims):
     """Neither a changed function nor a half-initialized target."""
