@@ -309,6 +309,7 @@
 </li>
 <li class="toctree-l3"><a class="reference internal" href="#qkan.solver.QKANSolver"><code class="docutils literal notranslate"><span class="pre">QKANSolver</span></code></a><ul>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.solver.QKANSolver.name"><code class="docutils literal notranslate"><span class="pre">QKANSolver.name</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#qkan.solver.QKANSolver.check"><code class="docutils literal notranslate"><span class="pre">QKANSolver.check()</span></code></a></li>
 </ul>
 </li>
 <li class="toctree-l3"><a class="reference internal" href="#qkan.solver.best_qubits"><code class="docutils literal notranslate"><span class="pre">best_qubits()</span></code></a></li>
@@ -512,7 +513,7 @@ registered hooks while the latter silently ignores them.</p>
 
 <dl class="py class">
 <dt class="sig sig-object py" id="qkan.QKAN">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">qkan.</span></span><span class="sig-name descname"><span class="pre">QKAN</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">width</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">reps</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">3</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">group</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">-1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">is_map</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">is_batchnorm</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">hidden</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'cpu'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">solver</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'exact'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qml_device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'default.qubit'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ansatz</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'pz_encoding'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta_size</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">norm_out</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preact_trainable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preact_init</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">postact_weight_trainable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">postact_bias_trainable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">base_activation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'silu'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ba_trainable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">fast_measure</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">save_act</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">c_dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p_dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">torch.float32</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">seed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">solver_kwargs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p_dim</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">4</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">checkpoint_reps</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta_init</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'xavier'</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/qkan.html#QKAN"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.QKAN" title="Link to this definition"></a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">qkan.</span></span><span class="sig-name descname"><span class="pre">QKAN</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">width</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">reps</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">3</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">group</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">-1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">is_map</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">is_batchnorm</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">hidden</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'cpu'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">solver</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'exact'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">qml_device</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'default.qubit'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ansatz</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'pz_encoding'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta_size</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">norm_out</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preact_trainable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preact_init</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">postact_weight_trainable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">postact_bias_trainable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">base_activation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'silu'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ba_trainable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">fast_measure</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">save_act</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">c_dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p_dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">torch.float32</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">seed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">solver_kwargs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">p_dim</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">4</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">checkpoint_reps</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta_init</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'xavier'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/qkan.html#QKAN"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.QKAN" title="Link to this definition"></a></dt>
 <dd><p>Bases: <code class="xref py py-class docutils literal notranslate"><span class="pre">Module</span></code></p>
 <p>Quantum-inspired Kolmogorov Arnold Network (QKAN) Class</p>
 <p>A quantum-inspired neural network that uses DatA Re-Uploading ActivatioN (DARUAN)
@@ -764,6 +765,25 @@ registered hooks while the latter silently ignores them.</p>
 <span class="sig-name descname"><span class="pre">initialize_from_another_model</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">another_model</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/qkan.html#QKAN.initialize_from_another_model"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.QKAN.initialize_from_another_model" title="Link to this definition"></a></dt>
 <dd><p>Initialize from another model.
 Used for layer extension to refine the model.</p>
+<p>This model must have at least as many reps as <code class="docutils literal notranslate"><span class="pre">another_model</span></code> and
+be built with the same options otherwise: only the widths, the reps
+and <code class="docutils literal notranslate"><span class="pre">is_batchnorm</span></code> are checked. It is left in its own train or eval
+mode. The added reps start as the identity, so that every edge keeps
+its activation:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;pz_encoding&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;rpz_encoding&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;mix&quot;</span></code>: kept. The reps of
+<code class="docutils literal notranslate"><span class="pre">another_model</span></code> become the first reps.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;px_encoding&quot;</span></code>: kept. The reps of <code class="docutils literal notranslate"><span class="pre">another_model</span></code> become the
+last reps.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;real&quot;</span></code>: kept with <code class="docutils literal notranslate"><span class="pre">preact_trainable=True</span></code>. With frozen
+preacts each added rep applies <code class="docutils literal notranslate"><span class="pre">Ry(x)</span></code>, which raises the
+frequency of the activation: no initialization can keep it, and
+adding reps raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p></li>
+<li><p>custom ansatz or solver: theta fills the leading block of the new
+theta; what the rest computes is up to the callable.</p></li>
+</ul>
+<p>Theta, the preacts, the postact weights and bias, the base weights,
+the pruning mask and the batchnorm layer are copied.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><p><strong>another_model</strong> (<a class="reference internal" href="#qkan.QKAN" title="qkan.QKAN"><em>QKAN</em></a>) – Another model to initialize from</p>
@@ -787,6 +807,14 @@ Used for layer extension to refine the model.</p>
 <dt class="sig sig-object py" id="qkan.QKAN.refine">
 <span class="sig-name descname"><span class="pre">refine</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">new_reps</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/qkan.html#QKAN.refine"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.QKAN.refine" title="Link to this definition"></a></dt>
 <dd><p>Refine the model by layer extension, increasing the number of repetitions of quantum layers.</p>
+<p>The new model is built with the options of this one, starts from its
+parameters and is in the same train or eval mode. With a built-in
+ansatz it computes the same function: every edge keeps its activation.
+No initialization can do that for <code class="docutils literal notranslate"><span class="pre">&quot;real&quot;</span></code> with frozen preacts,
+which raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>, see <a class="reference internal" href="#qkan.QKAN.initialize_from_another_model" title="qkan.QKAN.initialize_from_another_model"><code class="xref py py-meth docutils literal notranslate"><span class="pre">initialize_from_another_model()</span></code></a>.
+The new model is checked like any other when it is built: a depth its
+solver has no kernel for (<code class="docutils literal notranslate"><span class="pre">&quot;cutn&quot;</span></code> beyond 11 reps, 12 for <code class="docutils literal notranslate"><span class="pre">&quot;real&quot;</span></code>)
+raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> and leaves this model as it is.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><p><strong>new_reps</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – New number of repetitions of quantum layers</p>
@@ -1573,7 +1601,13 @@ When False, the exact solver simulates the exact measurement process of quantum 
 <li><p><code class="docutils literal notranslate"><span class="pre">torch.bfloat16</span></code>: mixed-precision bf16 I/O, f32 compute, bf16 state checkpoints</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">torch.float8_e4m3fn</span></code>: bf16 I/O, f32 compute, fp8 prescaled state checkpoints</p></li>
 </ul>
-<p>Default <code class="docutils literal notranslate"><span class="pre">None</span></code> resolves to <code class="docutils literal notranslate"><span class="pre">torch.bfloat16</span></code> for <code class="docutils literal notranslate"><span class="pre">&quot;real&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">torch.complex64</span></code> otherwise.</p>
+<p>Default <code class="docutils literal notranslate"><span class="pre">None</span></code> resolves to <code class="docutils literal notranslate"><span class="pre">torch.bfloat16</span></code> for <code class="docutils literal notranslate"><span class="pre">&quot;real&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">torch.complex64</span></code> otherwise.
+An ansatz the solver has no kernel for, or a <code class="docutils literal notranslate"><span class="pre">c_dtype</span></code> it has no
+path for, raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> when the layer is built. For
+<code class="docutils literal notranslate"><span class="pre">solver=&quot;exact&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;cutn&quot;</span></code> on a complex-amplitude ansatz,
+<code class="docutils literal notranslate"><span class="pre">torch.float32</span></code> / <code class="docutils literal notranslate"><span class="pre">torch.float64</span></code> mean <code class="docutils literal notranslate"><span class="pre">torch.complex64</span></code> /
+<code class="docutils literal notranslate"><span class="pre">torch.complex128</span></code>. For double precision use <code class="docutils literal notranslate"><span class="pre">solver=&quot;exact&quot;</span></code>
+with <code class="docutils literal notranslate"><span class="pre">torch.complex128</span></code> and <code class="docutils literal notranslate"><span class="pre">p_dtype=torch.float64</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>torch.dtype, optional</p>
@@ -3217,6 +3251,20 @@ hardware pipelines may compact idle qubits.</p>
 <span class="sig-name descname"><span class="pre">name</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><a class="headerlink" href="#qkan.solver.QKANSolver.name" title="Link to this definition"></a></dt>
 <dd></dd></dl>
 
+<dl class="py method">
+<dt class="sig sig-object py" id="qkan.solver.QKANSolver.check">
+<span class="sig-name descname"><span class="pre">check</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ansatz</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">c_dtype</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">reps</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/solver/_base.html#QKANSolver.check"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.solver.QKANSolver.check" title="Link to this definition"></a></dt>
+<dd><p>Raise <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> if this solver has no kernel for the configuration.</p>
+<p>Called when a layer is built; the solver function runs the same
+validation on every call. What is refused is never handed to another
+solver or run at another precision. The default accepts everything.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></a></span></p>
+</dd>
+</dl>
+</dd></dl>
+
 </dd></dl>
 
 <dl class="py function">
@@ -3376,7 +3424,7 @@ layout bounds checking (see qkan.solver.layout).</p></li>
 <span class="sig-prename descclassname"><span class="pre">qkan.solver.</span></span><span class="sig-name descname"><span class="pre">cute_exact_solver</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_weight</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_bias</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">reps</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/solver/cute/cute.html#cute_exact_solver"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.solver.cute_exact_solver" title="Link to this definition"></a></dt>
 <dd><p>CuTe DSL-accelerated exact solver.  Drop-in replacement for flash_exact_solver.</p>
 <p>Uses fused CuTe CUDA kernels for pz_encoding, rpz_encoding, and real ansatzes.
-Falls back to torch_exact_solver for unsupported ansatzes.</p>
+Any other ansatz, or a <code class="docutils literal notranslate"><span class="pre">dtype</span></code> the kernels have no path for, raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <dl class="simple">
 <dt>Key optimizations over Triton/cuTile:</dt><dd><ul class="simple">
 <li><p>Shared-memory theta trig caching (eliminates redundant sin/cos across batch)</p></li>
@@ -3403,7 +3451,7 @@ Falls back to torch_exact_solver for unsupported ansatzes.</p>
 <span class="sig-prename descclassname"><span class="pre">qkan.solver.</span></span><span class="sig-name descname"><span class="pre">cutile_flash_exact_solver</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_weight</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_bias</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">reps</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/solver/cutile/cutile.html#cutile_flash_exact_solver"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.solver.cutile_flash_exact_solver" title="Link to this definition"></a></dt>
 <dd><p>cuTile-accelerated exact solver. Drop-in replacement for flash_exact_solver.</p>
 <p>Uses fused cuTile kernels for pz_encoding, rpz_encoding, and real ansatzes.
-Falls back to torch_exact_solver for unsupported ansatzes.</p>
+Any other ansatz, or a <code class="docutils literal notranslate"><span class="pre">dtype</span></code> the kernels have no path for, raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><p><strong>torch_exact_solver.</strong> (<em>Same as</em>)</p>
@@ -3425,8 +3473,8 @@ Falls back to torch_exact_solver for unsupported ansatzes.</p>
 contracts it using an optimal path from cuQuantum or opt_einsum.
 The contraction plan is precompiled and cached so repeated forward
 calls pay no path-finding overhead.</p>
-<p>Supports <code class="docutils literal notranslate"><span class="pre">pz_encoding</span></code> (<code class="docutils literal notranslate"><span class="pre">pz</span></code>), <code class="docutils literal notranslate"><span class="pre">rpz_encoding</span></code> (<code class="docutils literal notranslate"><span class="pre">rpz</span></code>), and <code class="docutils literal notranslate"><span class="pre">real</span></code> ansatzes.
-Falls back to torch_exact_solver for unsupported ansatzes or reps &gt; 11.</p>
+<p>Supports <code class="docutils literal notranslate"><span class="pre">pz_encoding</span></code> (<code class="docutils literal notranslate"><span class="pre">pz</span></code>), <code class="docutils literal notranslate"><span class="pre">rpz_encoding</span></code> (<code class="docutils literal notranslate"><span class="pre">rpz</span></code>), and <code class="docutils literal notranslate"><span class="pre">real</span></code> ansatzes
+with <code class="docutils literal notranslate"><span class="pre">reps</span></code> up to 11 (12 for <code class="docutils literal notranslate"><span class="pre">real</span></code>). Anything else raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -3439,7 +3487,8 @@ Falls back to torch_exact_solver for unsupported ansatzes or reps &gt; 11.</p>
 <li><p><strong>preacts_trainable</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>)</p></li>
 <li><p><strong>fast_measure</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>)</p></li>
 <li><p><strong>out_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>)</p></li>
-<li><p><strong>dtype</strong> (<em>torch.dtype</em>)</p></li>
+<li><p><strong>dtype</strong> (<em>torch.dtype</em>) – For pz / rpz, float32 / float64 mean complex64 / complex128 and
+any other real dtype raises ValueError.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
@@ -3460,7 +3509,7 @@ Falls back to torch_exact_solver for unsupported ansatzes or reps &gt; 11.</p>
 <span class="sig-prename descclassname"><span class="pre">qkan.solver.</span></span><span class="sig-name descname"><span class="pre">flash_exact_solver</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_weight</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_bias</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">reps</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/solver/flash/flash.html#flash_exact_solver"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.solver.flash_exact_solver" title="Link to this definition"></a></dt>
 <dd><p>Triton-accelerated exact solver. Drop-in replacement for torch_exact_solver.</p>
 <p>Uses fused Triton kernels for pz_encoding, rpz_encoding, and real ansatzes.
-Falls back to torch_exact_solver for unsupported ansatzes.</p>
+Any other ansatz, or a <code class="docutils literal notranslate"><span class="pre">dtype</span></code> the kernels have no path for, raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><p><strong>torch_exact_solver.</strong> (<em>Same as</em>)</p>
@@ -3479,8 +3528,8 @@ Falls back to torch_exact_solver for unsupported ansatzes.</p>
 <span class="sig-prename descclassname"><span class="pre">qkan.solver.</span></span><span class="sig-name descname"><span class="pre">flydsl_exact_solver</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_weight</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_bias</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">reps</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/solver/flydsl/flydsl.html#flydsl_exact_solver"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.solver.flydsl_exact_solver" title="Link to this definition"></a></dt>
 <dd><p>FlyDSL-accelerated exact solver for AMD GPUs (ROCm).</p>
 <p>Drop-in replacement for flash_exact_solver / cute_exact_solver. Uses fused
-FlyDSL kernels for pz_encoding, rpz_encoding, and real ansatzes and falls
-back to torch_exact_solver for the rest.</p>
+FlyDSL kernels for pz_encoding, rpz_encoding, and real ansatzes. Any other
+ansatz, or a <code class="docutils literal notranslate"><span class="pre">dtype</span></code> the kernels have no path for, raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <dl class="simple">
 <dt>Key properties:</dt><dd><ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">reps</span></code> is unrolled at compile time; theta trig is computed once per
@@ -3586,10 +3635,11 @@ masked postact weights.</p></li>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>(batch_size, out_dim), or None when this
 configuration is not fused and the caller should contract the output
-of the solver itself: an ansatz or precision the kernels do not
-implement, or thetas shared across outputs (a <code class="docutils literal notranslate"><span class="pre">group</span></code> equal to
-<code class="docutils literal notranslate"><span class="pre">in_dim</span></code>), which the unfused route evaluates once instead of once
-per output.</p>
+of the solver itself: an ansatz the kernels do not implement (which
+<a class="reference internal" href="#qkan.solver.mlx_exact_solver" title="qkan.solver.mlx_exact_solver"><code class="xref py py-func docutils literal notranslate"><span class="pre">mlx_exact_solver()</span></code></a> then refuses), or thetas shared across
+outputs (a <code class="docutils literal notranslate"><span class="pre">group</span></code> equal to <code class="docutils literal notranslate"><span class="pre">in_dim</span></code>), which the unfused route
+evaluates once instead of once per output. An unsupported
+<code class="docutils literal notranslate"><span class="pre">dtype</span></code> raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>torch.Tensor, float32, shape</p>
@@ -3603,7 +3653,8 @@ per output.</p>
 <dd><p>MLX-accelerated exact solver for Apple silicon GPUs.</p>
 <p>Drop-in replacement for the other fused solvers. Runs fused Metal kernels
 (through <code class="docutils literal notranslate"><span class="pre">mlx.core.fast.metal_kernel</span></code>) for the <code class="docutils literal notranslate"><span class="pre">pz</span></code>, <code class="docutils literal notranslate"><span class="pre">rpz</span></code>, <code class="docutils literal notranslate"><span class="pre">real</span></code>
-and <code class="docutils literal notranslate"><span class="pre">mix</span></code> ansatzes and falls back to torch_exact_solver for the rest.</p>
+and <code class="docutils literal notranslate"><span class="pre">mix</span></code> ansatzes. Any other ansatz, or a <code class="docutils literal notranslate"><span class="pre">dtype</span></code> the kernels have no path for,
+raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <dl class="simple">
 <dt>Key properties:</dt><dd><ul class="simple">
 <li><p>The whole circuit is one kernel launch; theta trig is computed once
@@ -3817,6 +3868,9 @@ fewer than <code class="docutils literal notranslate"><span class="pre">k</span>
 <li><p><strong>reps</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>)</p></li>
 <li><p><strong>ansatz</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – options: [“pz_encoding”, “px_encoding”], default: “pz_encoding”</p></li>
 <li><p><strong>n_group</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – number of neurons in a group, default: in_dim of x</p></li>
+<li><p><strong>dtype</strong> (<em>torch.dtype</em>) – default: torch.complex64. Except for the “real” and callable
+ansatzes, float32 / float64 mean complex64 / complex128 and any
+other real dtype raises ValueError.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>

@@ -121,6 +121,17 @@
 
     <span class="n">name</span><span class="p">:</span> <span class="nb">str</span>  <span class="c1"># registry key (e.g., "cute", "flash")</span>
 
+<div class="viewcode-block" id="QKANSolver.check">
+<a class="viewcode-back" href="../../../api.html#qkan.solver.QKANSolver.check">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Raise ``ValueError`` if this solver has no kernel for the configuration.</span>
+
+<span class="sd">        Called when a layer is built; the solver function runs the same</span>
+<span class="sd">        validation on every call. What is refused is never handed to another</span>
+<span class="sd">        solver or run at another precision. The default accepts everything.</span>
+<span class="sd">        """</span></div>
+
+
     <span class="nd">@abstractmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>

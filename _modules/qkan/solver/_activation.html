@@ -103,8 +103,8 @@
 <span class="sd">  flydsl -&gt; qkan.solver.flydsl.flydsl_activation.FlyDSLActivation</span>
 <span class="sd">  other  -&gt; torch.nn equivalent (SiLU, GELU, ReLU, Tanh, Sigmoid)</span>
 
-<span class="sd">Backend imports are guarded; if the matching backend isn't installed we</span>
-<span class="sd">fall back to the torch.nn equivalent so the layer still works.</span>
+<span class="sd">A backend that isn't installed raises its own ImportError here, which is when</span>
+<span class="sd">the layer is built; the torch.nn equivalent is never substituted for it.</span>
 <span class="sd">"""</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
@@ -151,33 +151,21 @@
     <span class="n">k</span> <span class="o">=</span> <span class="n">_normalize_kind</span><span class="p">(</span><span class="n">kind</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"cute"</span><span class="p">:</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">.cute.cute_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">CuTeActivation</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">.cute.cute_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">CuTeActivation</span>
 
-            <span class="k">return</span> <span class="n">CuTeActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
-            <span class="k">pass</span>
+        <span class="k">return</span> <span class="n">CuTeActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
     <span class="k">elif</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"flash"</span><span class="p">:</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">.flash.triton_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">TritonActivation</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">.flash.triton_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">TritonActivation</span>
 
-            <span class="k">return</span> <span class="n">TritonActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
-            <span class="k">pass</span>
+        <span class="k">return</span> <span class="n">TritonActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
     <span class="k">elif</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"cutile"</span><span class="p">:</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">.cutile.cutile_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">CuTileActivation</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">.cutile.cutile_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">CuTileActivation</span>
 
-            <span class="k">return</span> <span class="n">CuTileActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
-            <span class="k">pass</span>
+        <span class="k">return</span> <span class="n">CuTileActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
     <span class="k">elif</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"flydsl"</span><span class="p">:</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">.flydsl.flydsl_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">FlyDSLActivation</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">.flydsl.flydsl_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">FlyDSLActivation</span>
 
-            <span class="k">return</span> <span class="n">FlyDSLActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
-            <span class="k">pass</span>
+        <span class="k">return</span> <span class="n">FlyDSLActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
 
     <span class="k">return</span> <span class="n">_TORCH_ACTIVATIONS</span><span class="p">[</span><span class="n">k</span><span class="p">]()</span></div>
 

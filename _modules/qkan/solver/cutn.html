@@ -99,7 +99,8 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">..torch_qc</span><span class="w"> </span><span class="kn">import</span> <span class="n">TorchGates</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._base</span><span class="w"> </span><span class="kn">import</span> <span class="n">QKANSolver</span><span class="p">,</span> <span class="n">register</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">.exact</span><span class="w"> </span><span class="kn">import</span> <span class="n">torch_exact_solver</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">check_ansatz</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.exact</span><span class="w"> </span><span class="kn">import</span> <span class="n">_simulation_dtype</span>
 
 <span class="c1"># cuQuantum / opt_einsum availability</span>
 <span class="k">try</span><span class="p">:</span>
@@ -175,9 +176,6 @@
 <span class="sd">    Operands per rep: 2 (fused gate + data encoding). No final gate.</span>
 <span class="sd">    """</span>
     <span class="n">chain</span> <span class="o">=</span> <span class="s2">"ABCDEFGHIJKLMNOPQRSTUVWXYZ"</span>
-    <span class="n">n_needed</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span>
-    <span class="k">if</span> <span class="n">n_needed</span> <span class="o">&gt;</span> <span class="mi">26</span><span class="p">:</span>
-        <span class="k">return</span> <span class="kc">None</span>
     <span class="n">ci</span> <span class="o">=</span> <span class="mi">0</span>
     <span class="n">q</span> <span class="o">=</span> <span class="n">chain</span><span class="p">[</span><span class="n">ci</span><span class="p">]</span>
     <span class="n">ci</span> <span class="o">+=</span> <span class="mi">1</span>
@@ -205,9 +203,6 @@
 <span class="sd">    Operands per rep: 2 (fused gate + data encoding). +1 final gate.</span>
 <span class="sd">    """</span>
     <span class="n">chain</span> <span class="o">=</span> <span class="s2">"ABCDEFGHIJKLMNOPQRSTUVWXYZ"</span>
-    <span class="n">n_needed</span> <span class="o">=</span> <span class="mi">3</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span>  <span class="c1"># H(2) + reps*2 + final(1)</span>
-    <span class="k">if</span> <span class="n">n_needed</span> <span class="o">&gt;</span> <span class="mi">26</span><span class="p">:</span>
-        <span class="k">return</span> <span class="kc">None</span>
     <span class="n">ci</span> <span class="o">=</span> <span class="mi">0</span>
     <span class="n">q</span> <span class="o">=</span> <span class="n">chain</span><span class="p">[</span><span class="n">ci</span><span class="p">]</span>
     <span class="n">ci</span> <span class="o">+=</span> <span class="mi">1</span>
@@ -241,9 +236,6 @@
 <span class="sd">    Operands per rep: 2 (RY + RZ_data). +1 final RY.</span>
 <span class="sd">    """</span>
     <span class="n">chain</span> <span class="o">=</span> <span class="s2">"ABCDEFGHIJKLMNOPQRSTUVWXYZ"</span>
-    <span class="n">n_needed</span> <span class="o">=</span> <span class="mi">3</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span>
-    <span class="k">if</span> <span class="n">n_needed</span> <span class="o">&gt;</span> <span class="mi">26</span><span class="p">:</span>
-        <span class="k">return</span> <span class="kc">None</span>
     <span class="n">ci</span> <span class="o">=</span> <span class="mi">0</span>
     <span class="n">q</span> <span class="o">=</span> <span class="n">chain</span><span class="p">[</span><span class="n">ci</span><span class="p">]</span>
     <span class="n">ci</span> <span class="o">+=</span> <span class="mi">1</span>
@@ -339,6 +331,32 @@
     <span class="k">return</span> <span class="n">_CUTN_PLAN_CACHE</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
 
 
+<span class="n">_SUPPORTED_CUTN_ANSATZES</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">,</span> <span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">,</span> <span class="s2">"real"</span><span class="p">}</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_cutn</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Raise ``ValueError`` for an ansatz, depth or c_dtype the network does not cover.</span>
+
+<span class="sd">    Returns the dtype to simulate in (see ``exact._simulation_dtype``).</span>
+<span class="sd">    """</span>
+    <span class="n">check_ansatz</span><span class="p">(</span>
+        <span class="s2">"cutn"</span><span class="p">,</span>
+        <span class="n">ansatz</span><span class="p">,</span>
+        <span class="n">_SUPPORTED_CUTN_ANSATZES</span><span class="p">,</span>
+        <span class="s2">"'pz_encoding', 'rpz_encoding' and 'real'"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="c1"># The einsum names its chain indices with the 26 upper-case letters:</span>
+    <span class="c1"># 2 + 2 * reps of them, and one more for the final gate of pz / rpz.</span>
+    <span class="n">max_reps</span> <span class="o">=</span> <span class="p">(</span><span class="mi">26</span> <span class="o">-</span> <span class="mi">2</span> <span class="o">-</span> <span class="p">(</span><span class="n">ansatz</span> <span class="o">!=</span> <span class="s2">"real"</span><span class="p">))</span> <span class="o">//</span> <span class="mi">2</span>
+    <span class="k">if</span> <span class="n">reps</span> <span class="o">&gt;</span> <span class="n">max_reps</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"solver='cutn' supports reps &lt;= </span><span class="si">{</span><span class="n">max_reps</span><span class="si">}</span><span class="s2"> for ansatz </span><span class="si">{</span><span class="n">ansatz</span><span class="si">!r}</span><span class="s2"> "</span>
+            <span class="sa">f</span><span class="s2">"(its einsum has one single-letter index per gate), got "</span>
+            <span class="sa">f</span><span class="s2">"reps=</span><span class="si">{</span><span class="n">reps</span><span class="si">}</span><span class="s2">. Use solver='exact' for a deeper circuit."</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">_simulation_dtype</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">solver</span><span class="o">=</span><span class="s2">"cutn"</span><span class="p">)</span>
+
+
 <div class="viewcode-block" id="cutn_solver">
 <a class="viewcode-back" href="../../../api.html#qkan.solver.cutn_solver">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">cutn_solver</span><span class="p">(</span>
@@ -357,8 +375,8 @@
 <span class="sd">    The contraction plan is precompiled and cached so repeated forward</span>
 <span class="sd">    calls pay no path-finding overhead.</span>
 
-<span class="sd">    Supports ``pz_encoding`` (``pz``), ``rpz_encoding`` (``rpz``), and ``real`` ansatzes.</span>
-<span class="sd">    Falls back to torch_exact_solver for unsupported ansatzes or reps &gt; 11.</span>
+<span class="sd">    Supports ``pz_encoding`` (``pz``), ``rpz_encoding`` (``rpz``), and ``real`` ansatzes</span>
+<span class="sd">    with ``reps`` up to 11 (12 for ``real``). Anything else raises ``ValueError``.</span>
 
 <span class="sd">    Args</span>
 <span class="sd">    ----</span>
@@ -377,6 +395,8 @@
 <span class="sd">        fast_measure : bool</span>
 <span class="sd">        out_dim : int</span>
 <span class="sd">        dtype : torch.dtype</span>
+<span class="sd">            For pz / rpz, float32 / float64 mean complex64 / complex128 and</span>
+<span class="sd">            any other real dtype raises ValueError.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -389,13 +409,7 @@
     <span class="n">preacts_trainable</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"preacts_trainable"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
     <span class="n">fast_measure</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"fast_measure"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
     <span class="n">out_dim</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"out_dim"</span><span class="p">,</span> <span class="n">in_dim</span><span class="p">)</span>
-    <span class="n">dtype</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"dtype"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">)</span>
-
-    <span class="n">_SUPPORTED</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">,</span> <span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">,</span> <span class="s2">"real"</span><span class="p">}</span>
-    <span class="k">if</span> <span class="n">ansatz</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_SUPPORTED</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">torch_exact_solver</span><span class="p">(</span>
-            <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
-        <span class="p">)</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">_check_cutn</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"dtype"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">),</span> <span class="n">reps</span><span class="p">)</span>
 
     <span class="c1"># Build whole-circuit expression based on ansatz</span>
     <span class="k">if</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">):</span>
@@ -404,11 +418,6 @@
         <span class="n">expression</span> <span class="o">=</span> <span class="n">_build_rpz_expression</span><span class="p">(</span><span class="n">reps</span><span class="p">)</span>
     <span class="k">else</span><span class="p">:</span>  <span class="c1"># real</span>
         <span class="n">expression</span> <span class="o">=</span> <span class="n">_build_real_expression</span><span class="p">(</span><span class="n">reps</span><span class="p">,</span> <span class="n">preacts_trainable</span><span class="p">)</span>
-
-    <span class="k">if</span> <span class="n">expression</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>  <span class="c1"># reps too large for single-char indices</span>
-        <span class="k">return</span> <span class="n">torch_exact_solver</span><span class="p">(</span>
-            <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
-        <span class="p">)</span>
 
     <span class="c1"># Broadcasting logic (same as torch_exact_solver)</span>
     <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">4</span><span class="p">:</span>
@@ -515,6 +524,9 @@
 <span class="w">    </span><span class="sd">"""cuQuantum tensor-network solver (registered as ``"cutn"`` and ``"tn"``)."""</span>
 
     <span class="n">name</span> <span class="o">=</span> <span class="s2">"cutn"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_check_cutn</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>

@@ -99,6 +99,36 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">..torch_qc</span><span class="w"> </span><span class="kn">import</span> <span class="n">StateVector</span><span class="p">,</span> <span class="n">TorchGates</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._base</span><span class="w"> </span><span class="kn">import</span> <span class="n">QKANSolver</span><span class="p">,</span> <span class="n">register</span>
 
+<span class="n">_COMPLEX_OF</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex128</span><span class="p">,</span>
+    <span class="nb">float</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex128</span><span class="p">,</span>
+<span class="p">}</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_simulation_dtype</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">dtype</span><span class="p">,</span> <span class="n">solver</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"exact"</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The dtype the state of ``ansatz`` is simulated in.</span>
+
+<span class="sd">    The built-in ansatzes other than ``"real"`` have complex amplitudes, and a</span>
+<span class="sd">    real dtype would drop their imaginary parts. For them float32 / float64</span>
+<span class="sd">    name the complex dtype of the same precision, and any other real dtype</span>
+<span class="sd">    raises ``ValueError``. ``"real"`` and callable ansatzes keep ``dtype``.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="ow">or</span> <span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"real"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">dtype</span>
+    <span class="k">if</span> <span class="n">dtype</span> <span class="ow">in</span> <span class="n">_COMPLEX_OF</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_COMPLEX_OF</span><span class="p">[</span><span class="n">dtype</span><span class="p">]</span>
+    <span class="k">if</span> <span class="n">dtype</span> <span class="ow">is</span> <span class="nb">complex</span> <span class="ow">or</span> <span class="p">(</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">dtype</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="ow">and</span> <span class="n">dtype</span><span class="o">.</span><span class="n">is_complex</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">dtype</span>
+    <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+        <span class="sa">f</span><span class="s2">"solver=</span><span class="si">{</span><span class="n">solver</span><span class="si">!r}</span><span class="s2"> simulates ansatz </span><span class="si">{</span><span class="n">ansatz</span><span class="si">!r}</span><span class="s2"> with complex "</span>
+        <span class="sa">f</span><span class="s2">"amplitudes and does not support c_dtype=</span><span class="si">{</span><span class="n">dtype</span><span class="si">}</span><span class="s2">: it takes "</span>
+        <span class="s2">"torch.complex64 (or torch.float32) and torch.complex128 (or "</span>
+        <span class="s2">"torch.float64). Mixed precision (bfloat16 / fp8) is implemented "</span>
+        <span class="s2">"by solver='flash', 'cute' and 'cutile' for the pz, rpz and real "</span>
+        <span class="s2">"ansatzes."</span>
+    <span class="p">)</span>
+
 
 <div class="viewcode-block" id="torch_exact_solver">
 <a class="viewcode-back" href="../../../api.html#qkan.solver.torch_exact_solver">[docs]</a>
@@ -128,6 +158,10 @@
 <span class="sd">            options: ["pz_encoding", "px_encoding"], default: "pz_encoding"</span>
 <span class="sd">        n_group : int</span>
 <span class="sd">            number of neurons in a group, default: in_dim of x</span>
+<span class="sd">        dtype : torch.dtype</span>
+<span class="sd">            default: torch.complex64. Except for the "real" and callable</span>
+<span class="sd">            ansatzes, float32 / float64 mean complex64 / complex128 and any</span>
+<span class="sd">            other real dtype raises ValueError.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -141,7 +175,7 @@
     <span class="n">preacts_trainable</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"preacts_trainable"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
     <span class="n">fast_measure</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"fast_measure"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
     <span class="n">out_dim</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"out_dim"</span><span class="p">,</span> <span class="n">in_dim</span><span class="p">)</span>
-    <span class="n">dtype</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"dtype"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">)</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">_simulation_dtype</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"dtype"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">))</span>
     <span class="c1"># Opt-in activation checkpointing: recompute per-rep state in backward</span>
     <span class="c1"># instead of storing it. Trades ~1 extra forward pass for reps× less</span>
     <span class="c1"># rep-state memory. Only meaningful when grad is required.</span>
@@ -153,6 +187,11 @@
         <span class="n">repeat_out</span> <span class="o">=</span> <span class="n">out_dim</span>
         <span class="n">repeat_in</span> <span class="o">=</span> <span class="n">in_dim</span> <span class="o">//</span> <span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span>
         <span class="n">theta</span> <span class="o">=</span> <span class="n">theta</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">repeat_out</span><span class="p">,</span> <span class="n">repeat_in</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[:,</span> <span class="p">:</span><span class="n">in_dim</span><span class="p">,</span> <span class="p">:,</span> <span class="p">:]</span>
+    <span class="k">if</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"px_encoding"</span><span class="p">,</span> <span class="s2">"px"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">preacts_trainable</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"ansatz </span><span class="si">{</span><span class="n">ansatz</span><span class="si">!r}</span><span class="s2"> encodes acos(w x + b) and has no circuit for "</span>
+            <span class="s2">"frozen pre-activations: build the layer with preact_trainable=True"</span>
+        <span class="p">)</span>
     <span class="c1"># rpz_encoding always needs encoded_x (with bias), even when preacts_trainable=False</span>
     <span class="n">_needs_encoded_x</span> <span class="o">=</span> <span class="n">preacts_trainable</span> <span class="ow">or</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">_needs_encoded_x</span><span class="p">:</span>
@@ -406,6 +445,9 @@
 <span class="w">    </span><span class="sd">"""Pure-PyTorch reference solver (registered as ``"exact"``)."""</span>
 
     <span class="n">name</span> <span class="o">=</span> <span class="s2">"exact"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_simulation_dtype</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>

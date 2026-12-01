@@ -130,6 +130,47 @@
 <span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_checked_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">:</span> <span class="nb">bool</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""``c_dtype`` with its default resolved, once the solver accepts the request.</span>
+
+<span class="sd">    Raises ``ValueError`` for an unknown solver name and for an ansatz,</span>
+<span class="sd">    precision or depth the solver has no kernel for. Run before anything is</span>
+<span class="sd">    built or reseeded. Callable solvers are not checked.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">c_dtype</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">bfloat16</span> <span class="k">if</span> <span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"real"</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">c_dtype</span>
+    <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"qml"</span><span class="p">:</span>
+        <span class="c1"># The qml circuit is pz_encoding on the raw input.</span>
+        <span class="k">if</span> <span class="n">ansatz</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"solver='qml' has no circuit for ansatz </span><span class="si">{</span><span class="n">ansatz</span><span class="si">!r}</span><span class="s2">: it "</span>
+                <span class="s2">"implements 'pz_encoding'. Use solver='exact' for this ansatz."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">preact_trainable</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"solver='qml' encodes x directly and does not apply "</span>
+                <span class="s2">"preacts_weight / preacts_bias: preact_trainable=True is not "</span>
+                <span class="s2">"supported. Use solver='exact' for trainable pre-activations."</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">c_dtype</span>
+    <span class="k">if</span> <span class="n">solver</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">get_registry</span><span class="p">():</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Unknown solver </span><span class="si">{</span><span class="n">solver</span><span class="si">!r}</span><span class="s2">: use a callable or one of "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">sorted</span><span class="p">([</span><span class="o">*</span><span class="n">get_registry</span><span class="p">(),</span><span class="w"> </span><span class="s1">'qml'</span><span class="p">])</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
+    <span class="n">check</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">get_solver</span><span class="p">(</span><span class="n">solver</span><span class="p">),</span> <span class="s2">"check"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">check</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">check</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"px_encoding"</span><span class="p">,</span> <span class="s2">"px"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">preact_trainable</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"ansatz </span><span class="si">{</span><span class="n">ansatz</span><span class="si">!r}</span><span class="s2"> encodes acos(w x + b) and has no circuit for "</span>
+            <span class="s2">"frozen pre-activations: build the model with preact_trainable=True"</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">c_dtype</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_names_device</span><span class="p">(</span><span class="n">named</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Whether ``named``, a device attribute as the user gave it, is where</span>
 <span class="sd">    torch puts a tensor created on it: ``device``."""</span>
@@ -196,6 +237,12 @@
 <span class="sd">            - ``torch.float8_e4m3fn``: bf16 I/O, f32 compute, fp8 prescaled state checkpoints</span>
 
 <span class="sd">            Default ``None`` resolves to ``torch.bfloat16`` for ``"real"``, ``torch.complex64`` otherwise.</span>
+<span class="sd">            An ansatz the solver has no kernel for, or a ``c_dtype`` it has no</span>
+<span class="sd">            path for, raises ``ValueError`` when the layer is built. For</span>
+<span class="sd">            ``solver="exact"`` and ``"cutn"`` on a complex-amplitude ansatz,</span>
+<span class="sd">            ``torch.float32`` / ``torch.float64`` mean ``torch.complex64`` /</span>
+<span class="sd">            ``torch.complex128``. For double precision use ``solver="exact"``</span>
+<span class="sd">            with ``torch.complex128`` and ``p_dtype=torch.float64``.</span>
 <span class="sd">        p_dtype : torch.dtype</span>
 <span class="sd">            Parameter dtype (``torch.float32`` or ``torch.bfloat16``).</span>
 <span class="sd">            Use ``torch.bfloat16`` with bf16/fp8 ``c_dtype`` for full mixed-precision pipeline.</span>
@@ -251,6 +298,7 @@
         <span class="nb">super</span><span class="p">(</span><span class="n">QKANLayer</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">p_dim</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"p_dim must be 2 or 4, got </span><span class="si">{</span><span class="n">p_dim</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">_checked_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">]</span> <span class="o">=</span> <span class="n">p_dim</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">solver_kwargs</span> <span class="o">=</span> <span class="n">solver_kwargs</span> <span class="ow">or</span> <span class="p">{}</span>
         <span class="c1"># Activation checkpointing for the rep loop (exact solver only).</span>
@@ -259,7 +307,8 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">checkpoint_reps</span> <span class="o">=</span> <span class="n">checkpoint_reps</span>
         <span class="c1"># If base_activation is a string ("silu", "gelu", ...), pick the</span>
         <span class="c1"># backend implementation matching the chosen solver — cute/flash/</span>
-        <span class="c1"># cutile/flydsl get their fused kernel, others fall back to torch.nn.</span>
+        <span class="c1"># cutile/flydsl get their fused kernel (ImportError if that backend</span>
+        <span class="c1"># is not installed), the other solvers use torch.nn.</span>
         <span class="c1"># ``"gelu"`` resolves to gelu_exact (matches torch's default).</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">base_activation</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
             <span class="n">base_activation</span> <span class="o">=</span> <span class="n">make_base_activation</span><span class="p">(</span><span class="n">base_activation</span><span class="p">,</span> <span class="n">solver</span><span class="p">)</span>
@@ -304,24 +353,13 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">is_batchnorm</span> <span class="o">=</span> <span class="n">is_batchnorm</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span> <span class="o">=</span> <span class="n">fast_measure</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">seed</span> <span class="o">=</span> <span class="n">seed</span>
-        <span class="k">if</span> <span class="n">c_dtype</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">bfloat16</span> <span class="k">if</span> <span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"real"</span> <span class="k">else</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span>
-        <span class="c1"># Flash / cutile / cute / flydsl solvers use real-valued GPU kernels and</span>
-        <span class="c1"># cannot operate on complex dtypes.  Transparently map complex → real so</span>
-        <span class="c1"># a complex ``c_dtype`` (the default for non-real ansatzes) works.</span>
-        <span class="c1"># Only for ansatzes the fused kernels implement: the rest fall back to</span>
-        <span class="c1"># torch_exact_solver, whose Rz/Rx gates need the complex dtype.</span>
+        <span class="c1"># Flash / cutile / cute / flydsl solvers use real-valued GPU kernels:</span>
+        <span class="c1"># complex64 (the default for non-real ansatzes) means their float32.</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="n">solver</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"flash"</span><span class="p">,</span> <span class="s2">"cutile"</span><span class="p">,</span> <span class="s2">"cute"</span><span class="p">,</span> <span class="s2">"flydsl"</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">,</span> <span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">,</span> <span class="s2">"real"</span><span class="p">)</span>
-            <span class="ow">and</span> <span class="n">c_dtype</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex128</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="n">c_dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span>
         <span class="p">):</span>
-            <span class="n">_complex_to_real</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
-                <span class="n">torch</span><span class="o">.</span><span class="n">complex128</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span>
-            <span class="p">}</span>
-            <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">_complex_to_real</span><span class="p">[</span><span class="n">c_dtype</span><span class="p">]</span>
+            <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
 
         <span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span> <span class="o">=</span> <span class="n">c_dtype</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">p_dtype</span> <span class="o">=</span> <span class="n">p_dtype</span>
@@ -1157,10 +1195,16 @@
             <span class="n">postact_bias_trainable</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">postact_bias_trainable</span><span class="p">,</span>
             <span class="n">base_activation</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">base_activation</span><span class="p">,</span>
             <span class="n">ba_trainable</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">ba_trainable</span><span class="p">,</span>
+            <span class="n">is_batchnorm</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">,</span>
             <span class="n">c_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span>
             <span class="n">p_dim</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">:</span>
+            <span class="c1"># per-input statistics and affine terms; the batch count is a scalar</span>
+            <span class="n">spb</span><span class="o">.</span><span class="n">bn</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span>
+                <span class="p">{</span><span class="n">k</span><span class="p">:</span> <span class="n">v</span><span class="p">[</span><span class="n">in_id</span><span class="p">]</span> <span class="k">if</span> <span class="n">v</span><span class="o">.</span><span class="n">dim</span><span class="p">()</span> <span class="k">else</span> <span class="n">v</span> <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">bn</span><span class="o">.</span><span class="n">state_dict</span><span class="p">()</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
+            <span class="p">)</span>
         <span class="c1"># Slice through natural-rank views so the indexing semantics match</span>
         <span class="c1"># today's behavior regardless of storage rank. For group != -1 the</span>
         <span class="c1"># theta/preacts natural rank is &lt; 4, and the (O,I)-style slice has</span>
@@ -1193,6 +1237,8 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">postact_bias</span><span class="p">)[</span><span class="n">out_id</span><span class="p">][:,</span> <span class="n">in_id</span><span class="p">]</span>
         <span class="p">)</span>
         <span class="n">spb</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">spb</span><span class="o">.</span><span class="n">mask</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mask</span><span class="p">)[</span><span class="n">out_id</span><span class="p">][:,</span> <span class="n">in_id</span><span class="p">])</span>
+        <span class="n">spb</span><span class="o">.</span><span class="n">_mask_is_identity</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mask_is_identity</span>
+        <span class="n">spb</span><span class="o">.</span><span class="n">_pb_is_nonzero</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pb_is_nonzero</span>
         <span class="k">return</span> <span class="n">spb</span></div>
 </div>
 
@@ -1306,7 +1352,6 @@
         <span class="n">p_dim</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">]</span> <span class="o">=</span> <span class="mi">4</span><span class="p">,</span>
         <span class="n">checkpoint_reps</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
         <span class="n">theta_init</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"small_gaussian"</span><span class="p">,</span> <span class="s2">"xavier"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"xavier"</span><span class="p">,</span>
-        <span class="o">**</span><span class="n">kwargs</span><span class="p">,</span>
     <span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Initialize QKAN model</span>
@@ -1361,10 +1406,17 @@
 <span class="sd">                - ``torch.float8_e4m3fn``: bf16 I/O, f32 compute, fp8 prescaled state checkpoints</span>
 
 <span class="sd">                Default ``None`` resolves to ``torch.bfloat16`` for ``"real"``, ``torch.complex64`` otherwise.</span>
+<span class="sd">                An ansatz the solver has no kernel for, or a ``c_dtype`` it has no</span>
+<span class="sd">                path for, raises ``ValueError`` when the model is built. For</span>
+<span class="sd">                ``solver="exact"`` and ``"cutn"`` on a complex-amplitude ansatz,</span>
+<span class="sd">                ``torch.float32`` / ``torch.float64`` mean ``torch.complex64`` /</span>
+<span class="sd">                ``torch.complex128``. For double precision use ``solver="exact"``</span>
+<span class="sd">                with ``torch.complex128`` and ``p_dtype=torch.float64``.</span>
 <span class="sd">            seed : Any</span>
 <span class="sd">                Random seed, default: None</span>
 <span class="sd">        """</span>
         <span class="nb">super</span><span class="p">(</span><span class="n">QKAN</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+        <span class="n">_checked_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="n">seed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">torch</span><span class="o">.</span><span class="n">manual_seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
@@ -1585,14 +1637,62 @@
 <span class="sd">        Initialize from another model.</span>
 <span class="sd">        Used for layer extension to refine the model.</span>
 
+<span class="sd">        This model must have at least as many reps as ``another_model`` and</span>
+<span class="sd">        be built with the same options otherwise: only the widths, the reps</span>
+<span class="sd">        and ``is_batchnorm`` are checked. It is left in its own train or eval</span>
+<span class="sd">        mode. The added reps start as the identity, so that every edge keeps</span>
+<span class="sd">        its activation:</span>
+
+<span class="sd">        - ``"pz_encoding"``, ``"rpz_encoding"``, ``"mix"``: kept. The reps of</span>
+<span class="sd">          ``another_model`` become the first reps.</span>
+<span class="sd">        - ``"px_encoding"``: kept. The reps of ``another_model`` become the</span>
+<span class="sd">          last reps.</span>
+<span class="sd">        - ``"real"``: kept with ``preact_trainable=True``. With frozen</span>
+<span class="sd">          preacts each added rep applies ``Ry(x)``, which raises the</span>
+<span class="sd">          frequency of the activation: no initialization can keep it, and</span>
+<span class="sd">          adding reps raises ``ValueError``.</span>
+<span class="sd">        - custom ansatz or solver: theta fills the leading block of the new</span>
+<span class="sd">          theta; what the rest computes is up to the callable.</span>
+
+<span class="sd">        Theta, the preacts, the postact weights and bias, the base weights,</span>
+<span class="sd">        the pruning mask and the batchnorm layer are copied.</span>
+
 <span class="sd">        Args</span>
 <span class="sd">        ----</span>
 <span class="sd">            another_model : QKAN</span>
 <span class="sd">                Another model to initialize from</span>
 <span class="sd">        """</span>
-        <span class="k">assert</span> <span class="nb">all</span><span class="p">(</span><span class="n">x</span> <span class="o">==</span> <span class="n">y</span> <span class="k">for</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">width</span><span class="p">,</span> <span class="n">another_model</span><span class="o">.</span><span class="n">width</span><span class="p">)),</span> <span class="p">(</span>
+        <span class="k">assert</span> <span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">width</span><span class="p">)</span> <span class="o">==</span> <span class="nb">list</span><span class="p">(</span><span class="n">another_model</span><span class="o">.</span><span class="n">width</span><span class="p">),</span> <span class="p">(</span>
             <span class="s2">"Cannot initialize from another model with different width"</span>
         <span class="p">)</span>
+        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">reps</span> <span class="o">&gt;=</span> <span class="n">another_model</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span> <span class="p">(</span>
+            <span class="s2">"Cannot initialize from another model with more reps"</span>
+        <span class="p">)</span>
+        <span class="c1"># What cannot be copied is refused before anything is written.</span>
+        <span class="k">for</span> <span class="n">l</span><span class="p">,</span> <span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">src_layer</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">,</span> <span class="n">another_model</span><span class="o">.</span><span class="n">layers</span><span class="p">)):</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">):</span>
+                <span class="k">continue</span>
+            <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">src_layer</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">layer</span><span class="o">.</span><span class="n">is_batchnorm</span> <span class="o">!=</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"Cannot initialize from another model: layer </span><span class="si">{</span><span class="n">l</span><span class="si">}</span><span class="s2"> has "</span>
+                    <span class="sa">f</span><span class="s2">"is_batchnorm=</span><span class="si">{</span><span class="n">layer</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="si">}</span><span class="s2"> and the other model's "</span>
+                    <span class="sa">f</span><span class="s2">"has is_batchnorm=</span><span class="si">{</span><span class="n">src_layer</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="si">}</span><span class="s2">. Build both "</span>
+                    <span class="s2">"models with the same is_batchnorm"</span>
+                <span class="p">)</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="n">layer</span><span class="o">.</span><span class="n">_theta_collapsible</span>
+                <span class="ow">and</span> <span class="n">layer</span><span class="o">.</span><span class="n">reps</span> <span class="o">&gt;</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">reps</span>
+                <span class="ow">and</span> <span class="n">layer</span><span class="o">.</span><span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"real"</span>
+                <span class="ow">and</span> <span class="ow">not</span> <span class="n">layer</span><span class="o">.</span><span class="n">preact_trainable</span>
+            <span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"Cannot add reps to the real ansatz with frozen preacts and "</span>
+                    <span class="s2">"keep the activation: each added rep applies Ry(x), which "</span>
+                    <span class="s2">"raises its frequency. Build the larger model with "</span>
+                    <span class="s2">"preact_trainable=True and call its "</span>
+                    <span class="s2">"initialize_from_another_model(model)"</span>
+                <span class="p">)</span>
         <span class="n">count</span> <span class="o">=</span> <span class="o">-</span><span class="mi">2</span>
         <span class="k">for</span> <span class="n">l</span><span class="p">,</span> <span class="n">layer</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">):</span>
             <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">):</span>
@@ -1601,22 +1701,50 @@
                 <span class="n">layer</span><span class="o">.</span><span class="n">reset_parameters</span><span class="p">()</span>
                 <span class="c1"># Use natural-rank views so the slice indexing is identical</span>
                 <span class="c1"># regardless of p_dim on either side.</span>
+                <span class="n">reps</span> <span class="o">=</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">reps</span>
                 <span class="n">src_t</span> <span class="o">=</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">_theta_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span>
                 <span class="n">dst_t</span> <span class="o">=</span> <span class="n">layer</span><span class="o">.</span><span class="n">_theta_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span>
-                <span class="n">src_pw</span> <span class="o">=</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">_preacts_w_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span>
                 <span class="n">dst_pw</span> <span class="o">=</span> <span class="n">layer</span><span class="o">.</span><span class="n">_preacts_w_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span>
-                <span class="n">src_pb</span> <span class="o">=</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">_preacts_b_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span>
-                <span class="n">dst_pb</span> <span class="o">=</span> <span class="n">layer</span><span class="o">.</span><span class="n">_preacts_b_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span>
-                <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">src_layer</span><span class="o">.</span><span class="n">reps</span><span class="p">):</span>
-                    <span class="n">dst_t</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">i</span><span class="p">,</span> <span class="p">:]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">src_t</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">i</span><span class="p">,</span> <span class="p">:])</span>
-                    <span class="n">dst_pw</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">src_pw</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">i</span><span class="p">])</span>
-                    <span class="n">dst_pb</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">src_pb</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">i</span><span class="p">])</span>
-                <span class="n">dst_t</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span> <span class="p">:]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">src_t</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span> <span class="p">:])</span>
-                <span class="c1"># Added reps stay at zero from reset_parameters; for</span>
-                <span class="c1"># pz/rpz/px this is identity, so refine() is function-</span>
-                <span class="c1"># preserving at step 0. For "real" ansatz, theta=0 gives</span>
-                <span class="c1"># X·Z (not identity), so the refine boundary is</span>
-                <span class="c1"># discontinuous for that ansatz.</span>
+                <span class="c1"># The reps of the source are the first reps of the target,</span>
+                <span class="c1"># except for px, where they are the last.</span>
+                <span class="n">first</span> <span class="o">=</span> <span class="mi">0</span>
+                <span class="k">if</span> <span class="n">layer</span><span class="o">.</span><span class="n">_theta_collapsible</span> <span class="ow">and</span> <span class="n">layer</span><span class="o">.</span><span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"px_encoding"</span><span class="p">,</span> <span class="s2">"px"</span><span class="p">):</span>
+                    <span class="n">first</span> <span class="o">=</span> <span class="n">layer</span><span class="o">.</span><span class="n">reps</span> <span class="o">-</span> <span class="n">reps</span>
+                <span class="n">dst_pw</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">first</span> <span class="p">:</span> <span class="n">first</span> <span class="o">+</span> <span class="n">reps</span><span class="p">]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span>
+                    <span class="n">src_layer</span><span class="o">.</span><span class="n">_preacts_w_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span>
+                <span class="p">)</span>
+                <span class="n">layer</span><span class="o">.</span><span class="n">_preacts_b_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">first</span> <span class="p">:</span> <span class="n">first</span> <span class="o">+</span> <span class="n">reps</span><span class="p">]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span>
+                    <span class="n">src_layer</span><span class="o">.</span><span class="n">_preacts_b_natural</span><span class="p">()</span><span class="o">.</span><span class="n">data</span>
+                <span class="p">)</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="n">layer</span><span class="o">.</span><span class="n">_theta_collapsible</span><span class="p">:</span>
+                    <span class="c1"># Custom theta has the user's layout: the source fills the</span>
+                    <span class="c1"># leading block of the target.</span>
+                    <span class="k">assert</span> <span class="n">src_t</span><span class="o">.</span><span class="n">dim</span><span class="p">()</span> <span class="o">==</span> <span class="n">dst_t</span><span class="o">.</span><span class="n">dim</span><span class="p">(),</span> <span class="p">(</span>
+                        <span class="s2">"Cannot initialize a custom theta from one of another rank"</span>
+                    <span class="p">)</span>
+                    <span class="n">dst_t</span><span class="p">[</span><span class="nb">tuple</span><span class="p">(</span><span class="nb">slice</span><span class="p">(</span><span class="n">n</span><span class="p">)</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">src_t</span><span class="o">.</span><span class="n">shape</span><span class="p">)]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">src_t</span><span class="p">)</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="c1"># One slice per rep, then the final layer (real has none);</span>
+                    <span class="c1"># a theta shared by a group broadcasts over the edges.</span>
+                    <span class="n">dst_t</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">first</span> <span class="p">:</span> <span class="n">first</span> <span class="o">+</span> <span class="n">src_t</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">],</span> <span class="p">:]</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">src_t</span><span class="p">)</span>
+                    <span class="c1"># The added reps keep the reset values (theta 0, preacts 1</span>
+                    <span class="c1"># and 0): for pz/rpz they are Rz data gates only, which</span>
+                    <span class="c1"># do not change the Z measurement.</span>
+                    <span class="k">if</span> <span class="n">layer</span><span class="o">.</span><span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"mix"</span> <span class="ow">and</span> <span class="n">layer</span><span class="o">.</span><span class="n">reps</span> <span class="o">&gt;</span> <span class="n">reps</span><span class="p">:</span>
+                        <span class="c1"># Nor do the Ry data gates of mix once they sit between</span>
+                        <span class="c1"># Rx(-pi/2) and Rx(pi/2): Rx(pi/2) Ry(x) Rx(-pi/2) = Rz(x).</span>
+                        <span class="n">dst_t</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">-=</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span> <span class="o">/</span> <span class="mi">2</span>
+                        <span class="n">dst_t</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span> <span class="o">/</span> <span class="mi">2</span>
+                    <span class="k">elif</span> <span class="n">layer</span><span class="o">.</span><span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"real"</span><span class="p">:</span>
+                        <span class="c1"># Z Ry(-pi) X = I, and a zero weight makes the data</span>
+                        <span class="c1"># gate Ry(w x + b) the identity too.</span>
+                        <span class="n">dst_t</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">reps</span><span class="p">:,</span> <span class="p">:]</span> <span class="o">=</span> <span class="o">-</span><span class="n">math</span><span class="o">.</span><span class="n">pi</span>
+                        <span class="n">dst_pw</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">reps</span><span class="p">:]</span> <span class="o">=</span> <span class="mi">0</span>
+                    <span class="k">elif</span> <span class="n">first</span><span class="p">:</span>
+                        <span class="c1"># px: with theta 0 the added reps are Rx gates on |+&gt;,</span>
+                        <span class="c1"># an eigenstate of Rx. A zero weight keeps their</span>
+                        <span class="c1"># acos(w x + b) inside its domain.</span>
+                        <span class="n">dst_pw</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="p">:</span><span class="n">first</span><span class="p">]</span> <span class="o">=</span> <span class="mi">0</span>
                 <span class="c1"># (O, I) params: copy via 2D view to bridge p_dim differences.</span>
                 <span class="n">layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">postact_weights</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span>
                     <span class="n">src_layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">src_layer</span><span class="o">.</span><span class="n">postact_weights</span><span class="p">)</span><span class="o">.</span><span class="n">data</span>
@@ -1624,9 +1752,21 @@
                 <span class="n">layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">postact_bias</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span>
                     <span class="n">src_layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">src_layer</span><span class="o">.</span><span class="n">postact_bias</span><span class="p">)</span><span class="o">.</span><span class="n">data</span>
                 <span class="p">)</span>
+                <span class="c1"># reset_parameters cleared it; a frozen bias is skipped without</span>
+                <span class="n">layer</span><span class="o">.</span><span class="n">_pb_is_nonzero</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">postact_bias</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">any</span><span class="p">())</span>
                 <span class="n">layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">base_weight</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span>
                     <span class="n">src_layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">src_layer</span><span class="o">.</span><span class="n">base_weight</span><span class="p">)</span><span class="o">.</span><span class="n">data</span>
                 <span class="p">)</span>
+                <span class="n">layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">mask</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span>
+                    <span class="n">src_layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">src_layer</span><span class="o">.</span><span class="n">mask</span><span class="p">)</span><span class="o">.</span><span class="n">data</span>
+                <span class="p">)</span>
+                <span class="c1"># The flag of the source, so that a mask it does not apply is</span>
+                <span class="c1"># not applied here either.</span>
+                <span class="n">layer</span><span class="o">.</span><span class="n">_mask_is_identity</span> <span class="o">=</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">_mask_is_identity</span>
+                <span class="k">if</span> <span class="n">layer</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">:</span>
+                    <span class="n">layer</span><span class="o">.</span><span class="n">bn</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">src_layer</span><span class="o">.</span><span class="n">bn</span><span class="o">.</span><span class="n">state_dict</span><span class="p">())</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="n">layer</span><span class="o">.</span><span class="n">training</span><span class="p">:</span>
+                    <span class="n">layer</span><span class="o">.</span><span class="n">train</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>  <span class="c1"># fold the copied values again</span>
             <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">):</span>
                 <span class="n">layer</span><span class="o">.</span><span class="n">weight</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">another_model</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">count</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">weight</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>  <span class="c1"># type: ignore</span>
                 <span class="n">layer</span><span class="o">.</span><span class="n">bias</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">another_model</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">count</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">bias</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>  <span class="c1"># type: ignore</span>
@@ -1659,6 +1799,15 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">refine</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">new_reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"QKAN"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Refine the model by layer extension, increasing the number of repetitions of quantum layers.</span>
+
+<span class="sd">        The new model is built with the options of this one, starts from its</span>
+<span class="sd">        parameters and is in the same train or eval mode. With a built-in</span>
+<span class="sd">        ansatz it computes the same function: every edge keeps its activation.</span>
+<span class="sd">        No initialization can do that for ``"real"`` with frozen preacts,</span>
+<span class="sd">        which raises ``ValueError``, see :meth:`initialize_from_another_model`.</span>
+<span class="sd">        The new model is checked like any other when it is built: a depth its</span>
+<span class="sd">        solver has no kernel for (``"cutn"`` beyond 11 reps, 12 for ``"real"``)</span>
+<span class="sd">        raises ``ValueError`` and leaves this model as it is.</span>
 
 <span class="sd">        Args</span>
 <span class="sd">        ----</span>
@@ -1697,11 +1846,14 @@
             <span class="n">c_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span>
             <span class="n">p_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dtype</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span>
+            <span class="n">solver_kwargs</span><span class="o">=</span><span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">solver_kwargs</span><span class="p">),</span>
             <span class="n">p_dim</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">,</span>
+            <span class="n">checkpoint_reps</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">checkpoint_reps</span><span class="p">,</span>
             <span class="n">theta_init</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">theta_init</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="n">new_model</span><span class="o">.</span><span class="n">input_id</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">input_id</span>
         <span class="n">new_model</span><span class="o">.</span><span class="n">initialize_from_another_model</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">new_model</span></div>
+        <span class="k">return</span> <span class="n">new_model</span><span class="o">.</span><span class="n">train</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">training</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="QKAN.layer_extension">

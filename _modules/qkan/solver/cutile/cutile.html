@@ -96,8 +96,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">.._base</span><span class="w"> </span><span class="kn">import</span> <span class="n">QKANSolver</span><span class="p">,</span> <span class="n">register</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">.._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">_cast_grads_to_dtype</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">..exact</span><span class="w"> </span><span class="kn">import</span> <span class="n">torch_exact_solver</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">_cast_grads_to_dtype</span><span class="p">,</span> <span class="n">check_ansatz</span><span class="p">,</span> <span class="n">check_c_dtype</span>
 
 <span class="k">try</span><span class="p">:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">.cutile_ops</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -115,6 +114,28 @@
 
 
 <span class="n">_SUPPORTED_CUTILE_ANSATZES</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">,</span> <span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">,</span> <span class="s2">"real"</span><span class="p">}</span>
+<span class="n">_SUPPORTED_CUTILE_DTYPES</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">bfloat16</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">float8_e4m3fn</span><span class="p">,</span>
+<span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_cutile</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Raise ``ValueError`` for an ansatz or c_dtype the cuTile kernels do not cover."""</span>
+    <span class="n">check_ansatz</span><span class="p">(</span>
+        <span class="s2">"cutile"</span><span class="p">,</span>
+        <span class="n">ansatz</span><span class="p">,</span>
+        <span class="n">_SUPPORTED_CUTILE_ANSATZES</span><span class="p">,</span>
+        <span class="s2">"'pz_encoding', 'rpz_encoding' and 'real'"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">check_c_dtype</span><span class="p">(</span>
+        <span class="s2">"cutile"</span><span class="p">,</span>
+        <span class="n">c_dtype</span><span class="p">,</span>
+        <span class="n">_SUPPORTED_CUTILE_DTYPES</span><span class="p">,</span>
+        <span class="s2">"torch.complex64 / torch.float32, torch.bfloat16 and torch.float8_e4m3fn"</span><span class="p">,</span>
+    <span class="p">)</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_CuTileFlashFunction</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
@@ -252,7 +273,7 @@
 <span class="sd">    cuTile-accelerated exact solver. Drop-in replacement for flash_exact_solver.</span>
 
 <span class="sd">    Uses fused cuTile kernels for pz_encoding, rpz_encoding, and real ansatzes.</span>
-<span class="sd">    Falls back to torch_exact_solver for unsupported ansatzes.</span>
+<span class="sd">    Any other ansatz, or a ``dtype`` the kernels have no path for, raises ``ValueError``.</span>
 
 <span class="sd">    Args:</span>
 <span class="sd">        Same as torch_exact_solver.</span>
@@ -272,11 +293,10 @@
     <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"dtype"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">)</span>
     <span class="n">batch</span><span class="p">,</span> <span class="n">in_dim</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">shape</span>
 
-    <span class="c1"># Fallback for unsupported ansatzes</span>
-    <span class="k">if</span> <span class="n">ansatz</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_SUPPORTED_CUTILE_ANSATZES</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">torch_exact_solver</span><span class="p">(</span>
-            <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
-        <span class="p">)</span>
+    <span class="n">_check_cutile</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span>
+    <span class="c1"># The kernels are real-valued: complex64 selects their float32 path.</span>
+    <span class="k">if</span> <span class="n">c_dtype</span> <span class="o">==</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">:</span>
+        <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span>
 
     <span class="c1"># Broadcasting logic (mirrors torch_exact_solver)</span>
     <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">4</span><span class="p">:</span>
@@ -364,6 +384,9 @@
 <span class="w">    </span><span class="sd">"""cuTile (Tile Language) solver (registered as ``"cutile"``)."""</span>
 
     <span class="n">name</span> <span class="o">=</span> <span class="s2">"cutile"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_check_cutile</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>

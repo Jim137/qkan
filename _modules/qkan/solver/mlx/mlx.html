@@ -98,7 +98,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">.._base</span><span class="w"> </span><span class="kn">import</span> <span class="n">QKANSolver</span><span class="p">,</span> <span class="n">register</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">..exact</span><span class="w"> </span><span class="kn">import</span> <span class="n">torch_exact_solver</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">check_ansatz</span><span class="p">,</span> <span class="n">check_c_dtype</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..flydsl.flydsl_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_first_order_only</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.mlx_ops</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_ANSATZ_CANONICAL</span><span class="p">,</span>
@@ -114,8 +114,14 @@
 <span class="c1"># can actually launch is checked on first use, when MLX is imported.</span>
 <span class="n">_MLX_AVAILABLE</span> <span class="o">=</span> <span class="n">_MLX_INSTALLED</span>
 
-<span class="c1"># Metal has no float64, so these keep the exact solver's precision instead.</span>
-<span class="n">_DOUBLE_DTYPES</span> <span class="o">=</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex128</span><span class="p">)</span>
+<span class="c1"># Metal has no float64. The half and fp8 dtypes are computed in float32.</span>
+<span class="n">_SUPPORTED_MLX_DTYPES</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">bfloat16</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">float16</span><span class="p">,</span>
+    <span class="n">torch</span><span class="o">.</span><span class="n">float8_e4m3fn</span><span class="p">,</span>
+<span class="p">)</span>
 
 
 <span class="n">_NO_SECOND_DERIVATIVES</span> <span class="o">=</span> <span class="p">(</span>
@@ -283,16 +289,25 @@
         <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_is_fused</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Whether the Metal kernels implement this ansatz and precision.</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_is_fused</span><span class="p">(</span><span class="n">ansatz</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Whether the Metal kernels implement this ansatz."""</span>
+    <span class="k">return</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="ow">and</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="n">_ANSATZ_CANONICAL</span>
 
-<span class="sd">    The rest falls back to torch_exact_solver: other ansatzes, and double</span>
-<span class="sd">    precision, which Metal cannot compute in.</span>
-<span class="sd">    """</span>
-    <span class="k">return</span> <span class="p">(</span>
-        <span class="nb">isinstance</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="n">_ANSATZ_CANONICAL</span>
-        <span class="ow">and</span> <span class="n">c_dtype</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_DOUBLE_DTYPES</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_mlx</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Raise ``ValueError`` for an ansatz or c_dtype the Metal kernels do not cover."""</span>
+    <span class="n">check_ansatz</span><span class="p">(</span>
+        <span class="s2">"mlx"</span><span class="p">,</span>
+        <span class="n">ansatz</span><span class="p">,</span>
+        <span class="n">_ANSATZ_CANONICAL</span><span class="p">,</span>
+        <span class="s2">"'pz_encoding', 'rpz_encoding', 'real' and 'mix'"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">check_c_dtype</span><span class="p">(</span>
+        <span class="s2">"mlx"</span><span class="p">,</span>
+        <span class="n">c_dtype</span><span class="p">,</span>
+        <span class="n">_SUPPORTED_MLX_DTYPES</span><span class="p">,</span>
+        <span class="s2">"torch.complex64 / torch.float32, and torch.bfloat16, torch.float16 and "</span>
+        <span class="s2">"torch.float8_e4m3fn as float32 (Metal has no float64)"</span><span class="p">,</span>
     <span class="p">)</span>
 
 
@@ -360,7 +375,8 @@
 
 <span class="sd">    Drop-in replacement for the other fused solvers. Runs fused Metal kernels</span>
 <span class="sd">    (through ``mlx.core.fast.metal_kernel``) for the ``pz``, ``rpz``, ``real``</span>
-<span class="sd">    and ``mix`` ansatzes and falls back to torch_exact_solver for the rest.</span>
+<span class="sd">    and ``mix`` ansatzes. Any other ansatz, or a ``dtype`` the kernels have no path for,</span>
+<span class="sd">    raises ``ValueError``.</span>
 
 <span class="sd">    Key properties:</span>
 <span class="sd">      - The whole circuit is one kernel launch; theta trig is computed once</span>
@@ -387,11 +403,8 @@
     <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"dtype"</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">)</span>
     <span class="n">batch</span><span class="p">,</span> <span class="n">in_dim</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">shape</span>
 
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">_is_fused</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">torch_exact_solver</span><span class="p">(</span>
-            <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span>
-        <span class="p">)</span>
     <span class="n">_require_kernels</span><span class="p">()</span>
+    <span class="n">_check_mlx</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span>
 
     <span class="c1"># rpz always needs encoded_x; others only when preacts_trainable</span>
     <span class="n">encoded</span> <span class="o">=</span> <span class="n">preacts_trainable</span> <span class="ow">or</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">)</span>
@@ -451,10 +464,11 @@
 <span class="sd">    Returns:</span>
 <span class="sd">        torch.Tensor, float32, shape: (batch_size, out_dim), or None when this</span>
 <span class="sd">        configuration is not fused and the caller should contract the output</span>
-<span class="sd">        of the solver itself: an ansatz or precision the kernels do not</span>
-<span class="sd">        implement, or thetas shared across outputs (a ``group`` equal to</span>
-<span class="sd">        ``in_dim``), which the unfused route evaluates once instead of once</span>
-<span class="sd">        per output.</span>
+<span class="sd">        of the solver itself: an ansatz the kernels do not implement (which</span>
+<span class="sd">        :func:`mlx_exact_solver` then refuses), or thetas shared across</span>
+<span class="sd">        outputs (a ``group`` equal to ``in_dim``), which the unfused route</span>
+<span class="sd">        evaluates once instead of once per output. An unsupported</span>
+<span class="sd">        ``dtype`` raises ``ValueError``.</span>
 <span class="sd">    """</span>
     <span class="n">ansatz</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"ansatz"</span><span class="p">,</span> <span class="s2">"pz_encoding"</span><span class="p">)</span>
     <span class="n">preacts_trainable</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"preacts_trainable"</span><span class="p">,</span> <span class="kc">False</span><span class="p">)</span>
@@ -463,9 +477,10 @@
     <span class="n">batch</span><span class="p">,</span> <span class="n">in_dim</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">shape</span>
     <span class="n">out_dim</span> <span class="o">=</span> <span class="n">weight</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
 
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">_is_fused</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span> <span class="ow">or</span> <span class="n">weight</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="p">(</span><span class="n">out_dim</span><span class="p">,</span> <span class="n">in_dim</span><span class="p">):</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">_is_fused</span><span class="p">(</span><span class="n">ansatz</span><span class="p">)</span> <span class="ow">or</span> <span class="n">weight</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="p">(</span><span class="n">out_dim</span><span class="p">,</span> <span class="n">in_dim</span><span class="p">):</span>
         <span class="k">return</span> <span class="kc">None</span>
     <span class="n">_require_kernels</span><span class="p">()</span>
+    <span class="n">_check_mlx</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span>
 
     <span class="n">encoded</span> <span class="o">=</span> <span class="n">preacts_trainable</span> <span class="ow">or</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">)</span>
     <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span> <span class="o">=</span> <span class="n">_broadcast_params</span><span class="p">(</span>
@@ -505,6 +520,9 @@
 <span class="w">    </span><span class="sd">"""MLX Apple silicon solver (registered as ``"mlx"``)."""</span>
 
     <span class="n">name</span> <span class="o">=</span> <span class="s2">"mlx"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_check_mlx</span><span class="p">(</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
