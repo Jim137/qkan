@@ -22,6 +22,7 @@ Supported solvers:
     - Custom solvers api
 """
 
+import contextlib
 import math
 import os
 import random
@@ -47,7 +48,70 @@ from .solver import (
     mlx_contracted_solver,
     qml_solver,
 )
-from .solver.te import FOURIER_ANSATZES, fourier_layer
+from .solver.te import fourier_layer
+
+
+def _checked_c_dtype(solver, ansatz, c_dtype, reps: int, preact_trainable: bool):
+    """``c_dtype`` with its default resolved, once the solver accepts the request.
+
+    Raises ``ValueError`` for an unknown solver name and for an ansatz,
+    precision or depth the solver has no kernel for. Run before anything is
+    built or reseeded. Callable solvers are not checked.
+    """
+    if c_dtype is None:
+        c_dtype = torch.bfloat16 if ansatz == "real" else torch.complex64
+    if not isinstance(solver, str):
+        return c_dtype
+    if solver == "qml":
+        # The qml circuit is pz_encoding on the raw input.
+        if ansatz not in ("pz_encoding", "pz"):
+            raise ValueError(
+                f"solver='qml' has no circuit for ansatz {ansatz!r}: it "
+                "implements 'pz_encoding'. Use solver='exact' for this ansatz."
+            )
+        if preact_trainable:
+            raise ValueError(
+                "solver='qml' encodes x directly and does not apply "
+                "preacts_weight / preacts_bias: preact_trainable=True is not "
+                "supported. Use solver='exact' for trainable pre-activations."
+            )
+        return c_dtype
+    if solver not in get_registry():
+        raise ValueError(
+            f"Unknown solver {solver!r}: use a callable or one of "
+            f"{sorted([*get_registry(), 'qml'])}"
+        )
+    check = getattr(get_solver(solver), "check", None)
+    if check is not None:
+        check(ansatz, c_dtype, reps)
+    if ansatz in ("px_encoding", "px") and not preact_trainable:
+        raise ValueError(
+            f"ansatz {ansatz!r} encodes acos(w x + b) and has no circuit for "
+            "frozen pre-activations: build the model with preact_trainable=True"
+        )
+    return c_dtype
+
+
+def _check_te_options(
+    solver, fast_measure: bool, preact_trainable: bool, preact_init: bool
+) -> None:
+    """solver="te" rewrites each edge as a Fourier series, which is exact only
+    for unit preact weights and the |a|^2 - |b|^2 measurement. Run with
+    ``_checked_c_dtype``, before anything is built or reseeded."""
+    if solver == "te" and (fast_measure or preact_trainable or preact_init):
+        raise ValueError(
+            "solver='te' needs fast_measure=False, preact_trainable=False and "
+            "preact_init=False"
+        )
+
+
+def _names_device(named, device: torch.device) -> bool:
+    """Whether ``named``, a device attribute as the user gave it, is where
+    torch puts a tensor created on it: ``device``."""
+    try:
+        return torch.empty(0, device=named).device == device
+    except Exception:  # a name torch refuses, e.g. left by a rejected .to()
+        return False
 
 
 class QKANLayer(nn.Module):
@@ -108,6 +172,12 @@ class QKANLayer(nn.Module):
             - ``torch.float8_e4m3fn``: bf16 I/O, f32 compute, fp8 prescaled state checkpoints
 
             Default ``None`` resolves to ``torch.bfloat16`` for ``"real"``, ``torch.complex64`` otherwise.
+            An ansatz the solver has no kernel for, or a ``c_dtype`` it has no
+            path for, raises ``ValueError`` when the layer is built. For
+            ``solver="exact"`` and ``"cutn"`` on a complex-amplitude ansatz,
+            ``torch.float32`` / ``torch.float64`` mean ``torch.complex64`` /
+            ``torch.complex128``. For double precision use ``solver="exact"``
+            with ``torch.complex128`` and ``p_dtype=torch.float64``.
         p_dtype : torch.dtype
             Parameter dtype (``torch.float32`` or ``torch.bfloat16``).
             Use ``torch.bfloat16`` with bf16/fp8 ``c_dtype`` for full mixed-precision pipeline.
@@ -164,6 +234,8 @@ class QKANLayer(nn.Module):
         super(QKANLayer, self).__init__()
         if p_dim not in (2, 4):
             raise ValueError(f"p_dim must be 2 or 4, got {p_dim}")
+        c_dtype = _checked_c_dtype(solver, ansatz, c_dtype, reps, preact_trainable)
+        _check_te_options(solver, fast_measure, preact_trainable, preact_init)
         self.p_dim: Literal[2, 4] = p_dim
         self.solver_kwargs = solver_kwargs or {}
         # Activation checkpointing for the rep loop (exact solver only).
@@ -172,7 +244,8 @@ class QKANLayer(nn.Module):
         self.checkpoint_reps = checkpoint_reps
         # If base_activation is a string ("silu", "gelu", ...), pick the
         # backend implementation matching the chosen solver — cute/flash/
-        # cutile/flydsl get their fused kernel, others fall back to torch.nn.
+        # cutile/flydsl get their fused kernel (ImportError if that backend
+        # is not installed), the other solvers use torch.nn.
         # ``"gelu"`` resolves to gelu_exact (matches torch's default).
         if isinstance(base_activation, str):
             base_activation = make_base_activation(base_activation, solver)
@@ -181,19 +254,6 @@ class QKANLayer(nn.Module):
             torch.manual_seed(seed)
             np.random.seed(seed)
             random.seed(seed)
-
-        # The Fourier rewrite is exact only when each edge's encoding is
-        # Rz(x) or Ry(x) with unit weight and the measurement is |a|^2 - |b|^2.
-        if solver == "te" and (
-            fast_measure
-            or preact_trainable
-            or preact_init
-            or ansatz not in FOURIER_ANSATZES
-        ):
-            raise ValueError(
-                "solver='te' needs fast_measure=False, preact_trainable=False, "
-                f"preact_init=False and an ansatz in {FOURIER_ANSATZES}"
-            )
 
         if isinstance(group, int):
             if group == -1:
@@ -231,24 +291,13 @@ class QKANLayer(nn.Module):
         self.is_batchnorm = is_batchnorm
         self.fast_measure = fast_measure
         self.seed = seed
-        if c_dtype is None:
-            c_dtype = torch.bfloat16 if ansatz == "real" else torch.complex64
-        # Flash / cutile / cute / flydsl solvers use real-valued GPU kernels and
-        # cannot operate on complex dtypes.  Transparently map complex → real so
-        # a complex ``c_dtype`` (the default for non-real ansatzes) works.
-        # Only for ansatzes the fused kernels implement: the rest fall back to
-        # torch_exact_solver, whose Rz/Rx gates need the complex dtype.
+        # Flash / cutile / cute / flydsl solvers use real-valued GPU kernels:
+        # complex64 (the default for non-real ansatzes) means their float32.
         if (
             solver in ("flash", "cutile", "cute", "flydsl")
-            and isinstance(ansatz, str)
-            and ansatz in ("pz_encoding", "pz", "rpz_encoding", "rpz", "real")
-            and c_dtype in (torch.complex64, torch.complex128)
+            and c_dtype == torch.complex64
         ):
-            _complex_to_real = {
-                torch.complex64: torch.float32,
-                torch.complex128: torch.float64,
-            }
-            c_dtype = _complex_to_real[c_dtype]
+            c_dtype = torch.float32
 
         self.c_dtype = c_dtype
         self.p_dtype = p_dtype
@@ -409,8 +458,8 @@ class QKANLayer(nn.Module):
         # into state_dict); under p_dim=4 they alias the Parameters
         # themselves via object.__setattr__ (also kept out of state_dict).
         # ``_init_view_caches`` populates all seven attributes before any
-        # forward — they are non-None on every code path. ``.to()`` rebuilds
-        # them if param storage moved.
+        # forward — they are non-None on every code path.
+        # ``_views_released`` rebuilds them when param storage changes.
         self._theta_natural_v: torch.Tensor = None  # type: ignore[assignment]
         self._preacts_w_natural_v: torch.Tensor = None  # type: ignore[assignment]
         self._preacts_b_natural_v: torch.Tensor = None  # type: ignore[assignment]
@@ -451,18 +500,21 @@ class QKANLayer(nn.Module):
         ``p_dim`` with no Python-side dispatch.
         """
         if self.p_dim == 2:
-            theta_v = (
-                self.theta.view(*self._theta_natural_shape)
-                if self._theta_collapsible
-                else self.theta
-            )
-            pw_v = self.preacts_weight.view(*self._preacts_natural_shape)
-            pb_v = self.preacts_bias.view(*self._preacts_natural_shape)
-            oi = (self.out_dim, self.in_dim)
-            pw_oi = self.postact_weights.view(*oi)
-            pb_oi = self.postact_bias.view(*oi)
-            bw_oi = self.base_weight.view(*oi)
-            mask_oi = self.mask.view(*oi)
+            # A view made under no_grad is cut off from its parameter, which
+            # then gets no gradient: a cast or a load can run under no_grad.
+            with torch.inference_mode(False), torch.enable_grad():
+                theta_v = (
+                    self.theta.view(*self._theta_natural_shape)
+                    if self._theta_collapsible
+                    else self.theta
+                )
+                pw_v = self.preacts_weight.view(*self._preacts_natural_shape)
+                pb_v = self.preacts_bias.view(*self._preacts_natural_shape)
+                oi = (self.out_dim, self.in_dim)
+                pw_oi = self.postact_weights.view(*oi)
+                pb_oi = self.postact_bias.view(*oi)
+                bw_oi = self.base_weight.view(*oi)
+                mask_oi = self.mask.view(*oi)
         else:
             theta_v = self.theta
             pw_v = self.preacts_weight
@@ -473,13 +525,9 @@ class QKANLayer(nn.Module):
             mask_oi = self.mask
         # Bypass Module's Parameter detection so aliases don't show up
         # in state_dict / named_parameters.
-        object.__setattr__(self, "_theta_natural_v", theta_v)
-        object.__setattr__(self, "_preacts_w_natural_v", pw_v)
-        object.__setattr__(self, "_preacts_b_natural_v", pb_v)
-        object.__setattr__(self, "_pw_oi", pw_oi)
-        object.__setattr__(self, "_pb_oi", pb_oi)
-        object.__setattr__(self, "_bw_oi", bw_oi)
-        object.__setattr__(self, "_mask_oi", mask_oi)
+        views = (theta_v, pw_v, pb_v, pw_oi, pb_oi, bw_oi, mask_oi)
+        for name, view in zip(self._VIEW_CACHES, views):
+            object.__setattr__(self, name, view)
         # Stash natural-rank shape on each Parameter so optimisers (e.g.
         # QKANAdamMini) can partition by the natural shape even when
         # storage is p_dim=2-collapsed.
@@ -566,6 +614,8 @@ class QKANLayer(nn.Module):
         unexpected_keys,
         error_msgs,
     ):
+        if prefix + "preacts_weight" in state_dict:  # before the layer is written
+            self._check_te_preacts(state_dict[prefix + "preacts_weight"])
         # Allow cross-p_dim checkpoint loading: when a known param's saved
         # shape doesn't match the current storage but the element count
         # agrees, reshape in place. Anything else falls through to PyTorch's
@@ -580,21 +630,24 @@ class QKANLayer(nn.Module):
             source = state_dict[key]
             if source.shape != target.shape and source.numel() == target.numel():
                 state_dict[key] = source.reshape(target.shape)
-        super()._load_from_state_dict(
-            state_dict,
-            prefix,
-            local_metadata,
-            strict,
-            missing_keys,
-            unexpected_keys,
-            error_msgs,
-        )
+        with self._views_released():  # with the swap flag a load swaps too
+            super()._load_from_state_dict(
+                state_dict,
+                prefix,
+                local_metadata,
+                strict,
+                missing_keys,
+                unexpected_keys,
+                error_msgs,
+            )
         # The checkpoint may carry a pruned (non-identity) mask or a nonzero
         # frozen bias — recompute the fast-path flags so the forward routes
         # don't silently skip the `* mask` / `+ postact_bias` terms.
         with torch.no_grad():
             self._mask_is_identity = bool((self.mask == 1).all())
             self._pb_is_nonzero = bool(self.postact_bias.data.any())
+        self._refresh_from_params()  # assign=True replaces the parameters
+        # A load_state_dict pre-hook of the layer can add the key after the check.
         self._check_te_preacts(self.preacts_weight)
 
     def _check_te_preacts(self, preacts_weight: torch.Tensor) -> None:
@@ -634,6 +687,48 @@ class QKANLayer(nn.Module):
         # storage. No-op under p_dim=4.
         self._init_view_caches()
         return ret
+
+    def _apply(self, fn, *args, **kwargs):
+        # Every cast or move lands here, also through a parent module (#42).
+        with self._views_released():
+            super()._apply(fn, *args, **kwargs)
+        self._refresh_from_params()
+        return self
+
+    # The aliases that _init_view_caches builds, in its order.
+    _VIEW_CACHES = (
+        "_theta_natural_v",
+        "_preacts_w_natural_v",
+        "_preacts_b_natural_v",
+        "_pw_oi",
+        "_pb_oi",
+        "_bw_oi",
+        "_mask_oi",
+    )
+
+    @contextlib.contextmanager
+    def _views_released(self):
+        """Release the cached views while the parameters are replaced, then
+        rebuild them: ``torch.utils.swap_tensors`` refuses a tensor that a
+        view still references (#49)."""
+        for name in self._VIEW_CACHES:
+            object.__setattr__(self, name, None)
+        try:
+            yield
+        finally:
+            self._init_view_caches()
+
+    def _refresh_from_params(self) -> None:
+        """Re-derive what is cached from the parameters after their storage
+        changed: p_dtype and, in eval mode, the folded weights (#42); device
+        only once it no longer names where the parameters are.
+        ``_views_released`` has rebuilt the p_dim=2 views."""
+        self.p_dtype = self.theta.dtype
+        # Kept as the constructor or .to() recorded it while that still holds.
+        if not _names_device(self.device, self.theta.device):
+            self.device = self.theta.device
+        if not self.training:
+            self.train(False)
 
     def train(self, mode: bool = True):
         ret = super().train(mode)
@@ -1054,11 +1149,17 @@ class QKANLayer(nn.Module):
             postact_bias_trainable=self.postact_bias_trainable,
             base_activation=self.base_activation,
             ba_trainable=self.ba_trainable,
+            is_batchnorm=self.is_batchnorm,
             c_dtype=self.c_dtype,
             fast_measure=self.fast_measure,
             seed=self.seed,
             p_dim=self.p_dim,
         )
+        if self.is_batchnorm:
+            # per-input statistics and affine terms; the batch count is a scalar
+            spb.bn.load_state_dict(
+                {k: v[in_id] if v.dim() else v for k, v in self.bn.state_dict().items()}
+            )
         # Slice through natural-rank views so the indexing semantics match
         # today's behavior regardless of storage rank. For group != -1 the
         # theta/preacts natural rank is < 4, and the (O,I)-style slice has
@@ -1091,6 +1192,8 @@ class QKANLayer(nn.Module):
             self._as_oi(self.postact_bias)[out_id][:, in_id]
         )
         spb._as_oi(spb.mask).data.copy_(self._as_oi(self.mask)[out_id][:, in_id])
+        spb._mask_is_identity = self._mask_is_identity
+        spb._pb_is_nonzero = self._pb_is_nonzero
         return spb
 
 
@@ -1201,7 +1304,6 @@ class QKAN(nn.Module):
         p_dim: Literal[2, 4] = 4,
         checkpoint_reps: bool = False,
         theta_init: Literal["small_gaussian", "xavier"] = "xavier",
-        **kwargs,
     ):
         """
         Initialize QKAN model
@@ -1256,10 +1358,18 @@ class QKAN(nn.Module):
                 - ``torch.float8_e4m3fn``: bf16 I/O, f32 compute, fp8 prescaled state checkpoints
 
                 Default ``None`` resolves to ``torch.bfloat16`` for ``"real"``, ``torch.complex64`` otherwise.
+                An ansatz the solver has no kernel for, or a ``c_dtype`` it has no
+                path for, raises ``ValueError`` when the model is built. For
+                ``solver="exact"`` and ``"cutn"`` on a complex-amplitude ansatz,
+                ``torch.float32`` / ``torch.float64`` mean ``torch.complex64`` /
+                ``torch.complex128``. For double precision use ``solver="exact"``
+                with ``torch.complex128`` and ``p_dtype=torch.float64``.
             seed : Any
                 Random seed, default: None
         """
         super(QKAN, self).__init__()
+        _checked_c_dtype(solver, ansatz, c_dtype, reps, preact_trainable)
+        _check_te_options(solver, fast_measure, preact_trainable, preact_init)
 
         if seed is not None:
             torch.manual_seed(seed)
@@ -1382,6 +1492,17 @@ class QKAN(nn.Module):
             layer.to(*args, **kwargs)
         return super(QKAN, self).to(*args, **kwargs)
 
+    def _apply(self, fn, *args, **kwargs):
+        # The layers refresh themselves in their own _apply (#42).
+        super()._apply(fn, *args, **kwargs)
+        # Not layers[0]: it is an nn.Linear with is_map, and QKAN([n]) has none.
+        param = next(self.parameters(), None)
+        if param is not None:
+            self.p_dtype = param.dtype
+            if not _names_device(self.device, param.device):
+                self.device = param.device
+        return self
+
     @property
     def param_size(self):
         if hasattr(self, "_param_size"):
@@ -1462,39 +1583,121 @@ class QKAN(nn.Module):
         Initialize from another model.
         Used for layer extension to refine the model.
 
+        This model must have at least as many reps as ``another_model`` and
+        be built with the same options otherwise: only the widths, the reps
+        and ``is_batchnorm`` are checked, and for ``solver="te"`` that the
+        preact weights of ``another_model`` are 1. It is left in its own train
+        or eval mode. The added reps start as the identity, so that every edge
+        keeps its activation:
+
+        - ``"pz_encoding"``, ``"rpz_encoding"``, ``"mix"``: kept. The reps of
+          ``another_model`` become the first reps.
+        - ``"px_encoding"``: kept. The reps of ``another_model`` become the
+          last reps.
+        - ``"real"``: kept with ``preact_trainable=True``. With frozen
+          preacts each added rep applies ``Ry(x)``, which raises the
+          frequency of the activation: no initialization can keep it, and
+          adding reps raises ``ValueError``.
+        - custom ansatz or solver: theta fills the leading block of the new
+          theta; what the rest computes is up to the callable.
+
+        Theta, the preacts, the postact weights and bias, the base weights,
+        the pruning mask and the batchnorm layer are copied.
+
         Args
         ----
             another_model : QKAN
                 Another model to initialize from
         """
-        assert all(x == y for x, y in zip(self.width, another_model.width)), (
+        assert list(self.width) == list(another_model.width), (
             "Cannot initialize from another model with different width"
         )
+        assert self.reps >= another_model.reps, (
+            "Cannot initialize from another model with more reps"
+        )
+        # What cannot be copied is refused before anything is written.
+        for l, (layer, src_layer) in enumerate(zip(self.layers, another_model.layers)):
+            if not isinstance(layer, QKANLayer):
+                continue
+            assert isinstance(src_layer, QKANLayer)
+            layer._check_te_preacts(src_layer.preacts_weight)
+            if layer.is_batchnorm != src_layer.is_batchnorm:
+                raise ValueError(
+                    f"Cannot initialize from another model: layer {l} has "
+                    f"is_batchnorm={layer.is_batchnorm} and the other model's "
+                    f"has is_batchnorm={src_layer.is_batchnorm}. Build both "
+                    "models with the same is_batchnorm"
+                )
+            if (
+                layer._theta_collapsible
+                and layer.reps > src_layer.reps
+                and layer.ansatz == "real"
+                and not layer.preact_trainable
+            ):
+                raise ValueError(
+                    "Cannot add reps to the real ansatz with frozen preacts and "
+                    "keep the activation: each added rep applies Ry(x), which "
+                    "raises its frequency. "
+                    + (
+                        "solver='te' needs frozen preacts, so it cannot add "
+                        "reps to this ansatz"
+                        if layer.solver == "te"
+                        else "Build the larger model with preact_trainable=True "
+                        "and call its initialize_from_another_model(model)"
+                    )
+                )
         count = -2
         for l, layer in enumerate(self.layers):
             if isinstance(layer, QKANLayer):
                 src_layer = another_model.layers[l]
                 assert isinstance(src_layer, QKANLayer)
-                layer._check_te_preacts(src_layer.preacts_weight)
                 layer.reset_parameters()
                 # Use natural-rank views so the slice indexing is identical
                 # regardless of p_dim on either side.
+                reps = src_layer.reps
                 src_t = src_layer._theta_natural().data
                 dst_t = layer._theta_natural().data
-                src_pw = src_layer._preacts_w_natural().data
                 dst_pw = layer._preacts_w_natural().data
-                src_pb = src_layer._preacts_b_natural().data
-                dst_pb = layer._preacts_b_natural().data
-                for i in range(src_layer.reps):
-                    dst_t[..., i, :].copy_(src_t[..., i, :])
-                    dst_pw[..., i].copy_(src_pw[..., i])
-                    dst_pb[..., i].copy_(src_pb[..., i])
-                dst_t[..., src_layer.reps, :].copy_(src_t[..., src_layer.reps, :])
-                # Added reps stay at zero from reset_parameters; for
-                # pz/rpz/px this is identity, so refine() is function-
-                # preserving at step 0. For "real" ansatz, theta=0 gives
-                # X·Z (not identity), so the refine boundary is
-                # discontinuous for that ansatz.
+                # The reps of the source are the first reps of the target,
+                # except for px, where they are the last.
+                first = 0
+                if layer._theta_collapsible and layer.ansatz in ("px_encoding", "px"):
+                    first = layer.reps - reps
+                dst_pw[..., first : first + reps].copy_(
+                    src_layer._preacts_w_natural().data
+                )
+                layer._preacts_b_natural().data[..., first : first + reps].copy_(
+                    src_layer._preacts_b_natural().data
+                )
+                if not layer._theta_collapsible:
+                    # Custom theta has the user's layout: the source fills the
+                    # leading block of the target.
+                    assert src_t.dim() == dst_t.dim(), (
+                        "Cannot initialize a custom theta from one of another rank"
+                    )
+                    dst_t[tuple(slice(n) for n in src_t.shape)].copy_(src_t)
+                else:
+                    # One slice per rep, then the final layer (real has none);
+                    # a theta shared by a group broadcasts over the edges.
+                    dst_t[..., first : first + src_t.shape[-2], :].copy_(src_t)
+                    # The added reps keep the reset values (theta 0, preacts 1
+                    # and 0): for pz/rpz they are Rz data gates only, which
+                    # do not change the Z measurement.
+                    if layer.ansatz == "mix" and layer.reps > reps:
+                        # Nor do the Ry data gates of mix once they sit between
+                        # Rx(-pi/2) and Rx(pi/2): Rx(pi/2) Ry(x) Rx(-pi/2) = Rz(x).
+                        dst_t[..., reps, 1] -= math.pi / 2
+                        dst_t[..., -1, 1] = math.pi / 2
+                    elif layer.ansatz == "real":
+                        # Z Ry(-pi) X = I, and a zero weight makes the data
+                        # gate Ry(w x + b) the identity too.
+                        dst_t[..., reps:, :] = -math.pi
+                        dst_pw[..., reps:] = 0
+                    elif first:
+                        # px: with theta 0 the added reps are Rx gates on |+>,
+                        # an eigenstate of Rx. A zero weight keeps their
+                        # acos(w x + b) inside its domain.
+                        dst_pw[..., :first] = 0
                 # (O, I) params: copy via 2D view to bridge p_dim differences.
                 layer._as_oi(layer.postact_weights).data.copy_(
                     src_layer._as_oi(src_layer.postact_weights).data
@@ -1502,9 +1705,21 @@ class QKAN(nn.Module):
                 layer._as_oi(layer.postact_bias).data.copy_(
                     src_layer._as_oi(src_layer.postact_bias).data
                 )
+                # reset_parameters cleared it; a frozen bias is skipped without
+                layer._pb_is_nonzero = bool(layer.postact_bias.data.any())
                 layer._as_oi(layer.base_weight).data.copy_(
                     src_layer._as_oi(src_layer.base_weight).data
                 )
+                layer._as_oi(layer.mask).data.copy_(
+                    src_layer._as_oi(src_layer.mask).data
+                )
+                # The flag of the source, so that a mask it does not apply is
+                # not applied here either.
+                layer._mask_is_identity = src_layer._mask_is_identity
+                if layer.is_batchnorm:
+                    layer.bn.load_state_dict(src_layer.bn.state_dict())
+                if not layer.training:
+                    layer.train(False)  # fold the copied values again
             if isinstance(layer, nn.Linear):
                 layer.weight.data.copy_(another_model.layers[count - 1].weight.data)  # type: ignore
                 layer.bias.data.copy_(another_model.layers[count - 1].bias.data)  # type: ignore
@@ -1528,6 +1743,15 @@ class QKAN(nn.Module):
     def refine(self, new_reps: int) -> "QKAN":
         """
         Refine the model by layer extension, increasing the number of repetitions of quantum layers.
+
+        The new model is built with the options of this one, starts from its
+        parameters and is in the same train or eval mode. With a built-in
+        ansatz it computes the same function: every edge keeps its activation.
+        No initialization can do that for ``"real"`` with frozen preacts,
+        which raises ``ValueError``, see :meth:`initialize_from_another_model`.
+        The new model is checked like any other when it is built: a depth its
+        solver has no kernel for (``"cutn"`` beyond 11 reps, 12 for ``"real"``)
+        raises ``ValueError`` and leaves this model as it is.
 
         Args
         ----
@@ -1566,11 +1790,14 @@ class QKAN(nn.Module):
             c_dtype=self.c_dtype,
             p_dtype=self.p_dtype,
             seed=self.seed,
+            solver_kwargs=dict(self.solver_kwargs),
             p_dim=self.p_dim,
+            checkpoint_reps=self.checkpoint_reps,
             theta_init=self.theta_init,
         )
+        new_model.input_id = self.input_id
         new_model.initialize_from_another_model(self)
-        return new_model
+        return new_model.train(self.training)
 
     def layer_extension(self, new_reps: int) -> "QKAN":
         """

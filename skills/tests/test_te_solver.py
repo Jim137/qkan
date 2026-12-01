@@ -22,7 +22,7 @@ import torch  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 
 from qkan import QKAN, QKANLayer  # noqa: E402
-from qkan.solver import _FLASH_AVAILABLE  # noqa: E402
+from qkan.solver import _FLASH_AVAILABLE, fourier_layer, get_solver  # noqa: E402
 
 try:
     import transformer_engine.pytorch as te
@@ -157,27 +157,72 @@ def test_prune_keeps_fast_measure():
     ids=["fast_measure", "preact_trainable", "preact_init", "px"],
 )
 def test_rejects_non_fourier_layers(kwargs):
-    with pytest.raises(ValueError, match="solver='te'"):
-        QKANLayer(5, 4, solver="te", **kwargs)
+    """A layer and a model, before anything is seeded or built."""
+    torch.manual_seed(1)
+    state = torch.get_rng_state()
+    for build in (
+        lambda: QKANLayer(5, 4, solver="te", seed=0, **kwargs),
+        lambda: QKAN([5, 4], solver="te", seed=0, **kwargs),
+    ):
+        with pytest.raises(ValueError, match="solver='te'"):
+            build()
+        assert torch.equal(torch.get_rng_state(), state)
+
+
+@pytest.mark.parametrize("ansatz", ["px_encoding", "foo", None])
+def test_solver_functions_refuse_what_check_refuses(ansatz):
+    """On every call too, as for every solver with a check()."""
+    x, theta = torch.rand(6, 5), torch.randn(4, 5, 3, 1)
+    args = (x, theta, torch.ones(4, 5, 2), torch.zeros(4, 5, 2), 2)
+    kwargs = dict(ansatz=ansatz, fast_measure=False, out_dim=4)
+    for solve in (
+        lambda: get_solver("te").check(ansatz, torch.complex64, 2),
+        lambda: get_solver("te")(*args, **kwargs),
+        lambda: fourier_layer(
+            *args,
+            weight=torch.ones(4, 5),
+            base_weight=torch.zeros(4, 5),
+            bias=None,
+            base_activation=F.silu,
+            **kwargs,
+        ),
+    ):
+        with pytest.raises(ValueError, match="solver='te' has no kernel for ansatz"):
+            solve()
 
 
 def test_rejects_trained_preact_weights():
-    """A checkpoint trained with preact_trainable=True computes another function."""
-    layer = QKANLayer(5, 4, solver="te", fast_measure=False)
-    state = layer.state_dict()
-    state["preacts_weight"] = torch.randn_like(state["preacts_weight"])
+    """A checkpoint trained with preact_trainable=True computes another function:
+    its layer is refused before it is written, for one trained weight too."""
+    model = QKAN([5, 4], solver="te", fast_measure=False)
+    before = {k: v.clone() for k, v in model.state_dict().items()}
+    state = {k: torch.randn_like(v) for k, v in before.items()}
+    state["layers.0.preacts_weight"] = before["layers.0.preacts_weight"].clone()
+    state["layers.0.preacts_weight"].view(-1)[0] = 2
     with pytest.raises(ValueError, match="preacts_weight"):
-        layer.load_state_dict(state)
+        model.load_state_dict(state)
+    assert all(torch.equal(v, before[k]) for k, v in model.state_dict().items())
 
 
 def test_rejects_trained_preact_weights_of_another_model():
-    """initialize_from_another_model copies them without a checkpoint."""
-    kwargs = dict(width=[5, 4], reps=2, fast_measure=False)
+    """initialize_from_another_model copies them without a checkpoint: the
+    second layer's are refused before the first layer is written."""
+    kwargs = dict(width=[5, 4, 3], reps=2, fast_measure=False)
     src = QKAN(solver="exact", preact_trainable=True, **kwargs)
     with torch.no_grad():
-        src.layers[0].preacts_weight.normal_()
+        src.layers[1].preacts_weight.normal_()
+    dst = QKAN(solver="te", **kwargs)
+    before = {k: v.clone() for k, v in dst.state_dict().items()}
     with pytest.raises(ValueError, match="preacts_weight"):
-        QKAN(solver="te", **kwargs).initialize_from_another_model(src)
+        dst.initialize_from_another_model(src)
+    assert all(torch.equal(v, before[k]) for k, v in dst.state_dict().items())
+
+
+def test_real_cannot_add_reps_and_is_not_told_to_train_preacts():
+    """Other solvers are told to build with preact_trainable=True, which "te" refuses."""
+    model = QKAN([5, 4], reps=2, ansatz="real", fast_measure=False, solver="te")
+    with pytest.raises(ValueError, match="solver='te' needs frozen preacts"):
+        model.refine(3)
 
 
 def graph_nodes(layer, x):

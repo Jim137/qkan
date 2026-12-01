@@ -38,7 +38,7 @@ import torch
 import torch.nn.functional as F
 
 from ._base import QKANSolver, register
-from ._utils import autocast_dtype, te_recipe
+from ._utils import autocast_dtype, check_ansatz, te_recipe
 from .exact import torch_exact_solver
 from .flash import _FLASH_AVAILABLE, flash_exact_solver
 from .flash.flash import _SUPPORTED_FLASH_ANSATZES
@@ -52,6 +52,16 @@ FOURIER_ANSATZES = ("pz_encoding", "pz", "rpz_encoding", "rpz", "real", "mix")
 # Transformer Engine's GEMMs need dims that are multiples of 16 for FP8 and of
 # 32 for NVFP4.
 _TE_ALIGN = 32
+
+
+def _check_te(ansatz) -> None:
+    """Raise ``ValueError`` for an ansatz the Fourier rewrite does not cover."""
+    check_ansatz(
+        "te",
+        ansatz,
+        FOURIER_ANSATZES,
+        "'pz_encoding', 'rpz_encoding', 'real' and 'mix'",
+    )
 
 
 def _sample(x, theta, preacts_weight, preacts_bias, reps, **kwargs) -> torch.Tensor:
@@ -276,6 +286,7 @@ def fourier_layer(
     **kwargs,
 ) -> torch.Tensor:
     """``sum_i weight * postacts + base_activation(x) @ base_weight.T + bias`` as one GEMM."""
+    _check_te(kwargs.get("ansatz", "pz_encoding"))
     c = fourier_coefficients(
         theta, preacts_weight, preacts_bias, reps, x.shape[1], **kwargs
     )
@@ -316,6 +327,9 @@ class TESolver(QKANSolver):
 
     name = "te"
 
+    def check(self, ansatz, c_dtype: torch.dtype, reps: int) -> None:
+        _check_te(ansatz)
+
     def __call__(
         self,
         x: torch.Tensor,
@@ -325,6 +339,7 @@ class TESolver(QKANSolver):
         reps: int,
         **kwargs,
     ) -> torch.Tensor:
+        _check_te(kwargs.get("ansatz", "pz_encoding"))
         return _sample(x, theta, preacts_weight, preacts_bias, reps, **kwargs)
 
 
