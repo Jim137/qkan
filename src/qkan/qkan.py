@@ -48,6 +48,7 @@ from .solver import (
     mlx_contracted_solver,
     qml_solver,
 )
+from .solver.te import fourier_layer
 
 
 def _checked_c_dtype(solver, ansatz, c_dtype, reps: int, preact_trainable: bool):
@@ -91,6 +92,19 @@ def _checked_c_dtype(solver, ansatz, c_dtype, reps: int, preact_trainable: bool)
     return c_dtype
 
 
+def _check_te_options(
+    solver, fast_measure: bool, preact_trainable: bool, preact_init: bool
+) -> None:
+    """solver="te" rewrites each edge as a Fourier series, which is exact only
+    for unit preact weights and the |a|^2 - |b|^2 measurement. Run with
+    ``_checked_c_dtype``, before anything is built or reseeded."""
+    if solver == "te" and (fast_measure or preact_trainable or preact_init):
+        raise ValueError(
+            "solver='te' needs fast_measure=False, preact_trainable=False and "
+            "preact_init=False"
+        )
+
+
 def _names_device(named, device: torch.device) -> bool:
     """Whether ``named``, a device attribute as the user gave it, is where
     torch puts a tensor created on it: ``device``."""
@@ -117,7 +131,10 @@ class QKANLayer(nn.Module):
         device :
             Device to use
         solver : Union[str, Callable]
-            Solver to use, currently supports "qml", "exact", "flash", "cutn", "mlx" or custom callable
+            Solver to use, currently supports "qml", "exact", "flash", "cutn", "mlx" or custom callable.
+            "te" computes the layer as one Fourier-feature GEMM, NVFP4 inside
+            Transformer Engine's autocast; it needs ``fast_measure=False`` and
+            fixed preact weights (see ``qkan.solver.te``)
         ansatz : Union[str, Callable]
             Ansatz to use, "pz_encoding", "px_encoding", "rpz_encoding" or custom
         qml_device : str
@@ -191,6 +208,7 @@ class QKANLayer(nn.Module):
                 "mlx",
                 "qiskit",
                 "cudaq",
+                "te",
             ],
             Callable,
         ] = "exact",
@@ -217,6 +235,7 @@ class QKANLayer(nn.Module):
         if p_dim not in (2, 4):
             raise ValueError(f"p_dim must be 2 or 4, got {p_dim}")
         c_dtype = _checked_c_dtype(solver, ansatz, c_dtype, reps, preact_trainable)
+        _check_te_options(solver, fast_measure, preact_trainable, preact_init)
         self.p_dim: Literal[2, 4] = p_dim
         self.solver_kwargs = solver_kwargs or {}
         # Activation checkpointing for the rep loop (exact solver only).
@@ -260,6 +279,7 @@ class QKANLayer(nn.Module):
                 "mlx",
                 "qiskit",
                 "cudaq",
+                "te",
             ],
             Callable,
         ] = solver
@@ -594,6 +614,8 @@ class QKANLayer(nn.Module):
         unexpected_keys,
         error_msgs,
     ):
+        if prefix + "preacts_weight" in state_dict:  # before the layer is written
+            self._check_te_preacts(state_dict[prefix + "preacts_weight"])
         # Allow cross-p_dim checkpoint loading: when a known param's saved
         # shape doesn't match the current storage but the element count
         # agrees, reshape in place. Anything else falls through to PyTorch's
@@ -625,6 +647,16 @@ class QKANLayer(nn.Module):
             self._mask_is_identity = bool((self.mask == 1).all())
             self._pb_is_nonzero = bool(self.postact_bias.data.any())
         self._refresh_from_params()  # assign=True replaces the parameters
+        # A load_state_dict pre-hook of the layer can add the key after the check.
+        self._check_te_preacts(self.preacts_weight)
+
+    def _check_te_preacts(self, preacts_weight: torch.Tensor) -> None:
+        """solver="te" folds each edge into Fourier coefficients, which only
+        holds for preact weight 1."""
+        if self.solver == "te" and not bool((preacts_weight == 1).all()):
+            raise ValueError(
+                "solver='te' needs preacts_weight == 1, but got trained preact weights"
+            )
 
     def to(self, *args, **kwargs):
         """
@@ -866,15 +898,42 @@ class QKANLayer(nn.Module):
             **self.solver_kwargs,
         )
 
+    def _forward_te(
+        self,
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        base_weight: torch.Tensor,
+        bias: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """solver="te": the layer as one GEMM, without the (B, O, I) postacts."""
+        return fourier_layer(
+            x,
+            self._theta_natural_v,
+            self._preacts_w_natural_v,
+            self._preacts_b_natural_v,
+            self.reps,
+            weight=weight,
+            base_weight=base_weight,
+            bias=bias,
+            base_activation=self.base_activation,
+            ansatz=self.ansatz,
+            fast_measure=self.fast_measure,
+            out_dim=self.out_dim,
+            checkpoint_reps=self.checkpoint_reps,
+            **self.solver_kwargs,
+        )
+
     def _forward_eval(self, x: torch.Tensor) -> torch.Tensor:
         """Inference path — uses pre-folded weights + aliased solver inputs."""
         assert x.shape[1] == self.in_dim, "Invalid input dimension"
         if self.is_batchnorm:
             x = self.bn(x)
-        base_input = self.base_activation(x)
         eff_pw = self._eff_pw
         eff_base_w = self._eff_base_w
         assert eff_pw is not None and eff_base_w is not None
+        if self.solver == "te":
+            return self._forward_te(x, eff_pw, eff_base_w, self._bias_sum)
+        base_input = self.base_activation(x)
         main = self._run_contracted_solver(x, eff_pw)
         if main is not None:
             base = F.linear(base_input, eff_base_w, bias=self._bias_sum)
@@ -900,7 +959,6 @@ class QKANLayer(nn.Module):
         assert x.shape[1] == self.in_dim, "Invalid input dimension"
         if self.is_batchnorm:
             x = self.bn(x)
-        base_input = self.base_activation(x)
         pw_oi = self._pw_oi
         bw_oi = self._bw_oi
         if self._mask_is_identity:
@@ -911,6 +969,10 @@ class QKANLayer(nn.Module):
             eff_pw = pw_oi * mask_oi
             base_w = bw_oi * mask_oi
         use_pb = self.postact_bias_trainable or self._pb_is_nonzero
+        if self.solver == "te":
+            bias = (self._pb_oi * eff_pw).sum(1) if use_pb else None
+            return self._forward_te(x, eff_pw, base_w, bias)
+        base_input = self.base_activation(x)
 
         # mlx: the circuit kernel also sums over the inputs. The postact bias
         # only shifts each output by sum_i pb * eff_pw, which stays in torch.
@@ -1089,6 +1151,7 @@ class QKANLayer(nn.Module):
             ba_trainable=self.ba_trainable,
             is_batchnorm=self.is_batchnorm,
             c_dtype=self.c_dtype,
+            fast_measure=self.fast_measure,
             seed=self.seed,
             p_dim=self.p_dim,
         )
@@ -1218,6 +1281,7 @@ class QKAN(nn.Module):
                 "mlx",
                 "qiskit",
                 "cudaq",
+                "te",
             ],
             Callable,
         ] = "exact",
@@ -1305,6 +1369,7 @@ class QKAN(nn.Module):
         """
         super(QKAN, self).__init__()
         _checked_c_dtype(solver, ansatz, c_dtype, reps, preact_trainable)
+        _check_te_options(solver, fast_measure, preact_trainable, preact_init)
 
         if seed is not None:
             torch.manual_seed(seed)
@@ -1329,6 +1394,7 @@ class QKAN(nn.Module):
                 "mlx",
                 "qiskit",
                 "cudaq",
+                "te",
             ],
             Callable,
         ] = solver
@@ -1519,9 +1585,10 @@ class QKAN(nn.Module):
 
         This model must have at least as many reps as ``another_model`` and
         be built with the same options otherwise: only the widths, the reps
-        and ``is_batchnorm`` are checked. It is left in its own train or eval
-        mode. The added reps start as the identity, so that every edge keeps
-        its activation:
+        and ``is_batchnorm`` are checked, and for ``solver="te"`` that the
+        preact weights of ``another_model`` are 1. It is left in its own train
+        or eval mode. The added reps start as the identity, so that every edge
+        keeps its activation:
 
         - ``"pz_encoding"``, ``"rpz_encoding"``, ``"mix"``: kept. The reps of
           ``another_model`` become the first reps.
@@ -1553,6 +1620,7 @@ class QKAN(nn.Module):
             if not isinstance(layer, QKANLayer):
                 continue
             assert isinstance(src_layer, QKANLayer)
+            layer._check_te_preacts(src_layer.preacts_weight)
             if layer.is_batchnorm != src_layer.is_batchnorm:
                 raise ValueError(
                     f"Cannot initialize from another model: layer {l} has "
@@ -1569,9 +1637,14 @@ class QKAN(nn.Module):
                 raise ValueError(
                     "Cannot add reps to the real ansatz with frozen preacts and "
                     "keep the activation: each added rep applies Ry(x), which "
-                    "raises its frequency. Build the larger model with "
-                    "preact_trainable=True and call its "
-                    "initialize_from_another_model(model)"
+                    "raises its frequency. "
+                    + (
+                        "solver='te' needs frozen preacts, so it cannot add "
+                        "reps to this ansatz"
+                        if layer.solver == "te"
+                        else "Build the larger model with preact_trainable=True "
+                        "and call its initialize_from_another_model(model)"
+                    )
                 )
         count = -2
         for l, layer in enumerate(self.layers):
@@ -2557,6 +2630,7 @@ class QKAN(nn.Module):
             postact_bias_trainable=self.postact_bias_trainable,
             base_activation=self.base_activation,
             ba_trainable=self.ba_trainable,
+            fast_measure=self.fast_measure,
             save_act=self.save_act,
             c_dtype=self.c_dtype,
             seed=self.seed,
@@ -2670,6 +2744,7 @@ class QKAN(nn.Module):
             postact_bias_trainable=self.postact_bias_trainable,
             base_activation=self.base_activation,
             ba_trainable=self.ba_trainable,
+            fast_measure=self.fast_measure,
             save_act=self.save_act,
             c_dtype=self.c_dtype,
             seed=self.seed,
