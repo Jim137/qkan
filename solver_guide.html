@@ -149,22 +149,27 @@ Choose the right solver based on your hardware, model size, and deployment targe
 <td><p>MLX fused Metal kernels for <code class="docutils literal notranslate"><span class="pre">pz</span></code>, <code class="docutils literal notranslate"><span class="pre">rpz</span></code>, <code class="docutils literal notranslate"><span class="pre">real</span></code> and <code class="docutils literal notranslate"><span class="pre">mix</span></code> on Apple silicon. Same state-free backward as <code class="docutils literal notranslate"><span class="pre">flydsl</span></code>; shares Metal buffers with PyTorch’s <code class="docutils literal notranslate"><span class="pre">mps</span></code> device without copies. f32 only.</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">qkan[mlx]</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">cutn</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">te</span></code></p></td>
+<td><p>GPU / CPU</p></td>
+<td><p>The whole layer as one GEMM over Fourier features, exact when <code class="docutils literal notranslate"><span class="pre">fast_measure=False</span></code> and the preact weights stay fixed (<code class="docutils literal notranslate"><span class="pre">pz</span></code>, <code class="docutils literal notranslate"><span class="pre">rpz</span></code>, <code class="docutils literal notranslate"><span class="pre">real</span></code>, <code class="docutils literal notranslate"><span class="pre">mix</span></code>). Much faster and smaller than <code class="docutils literal notranslate"><span class="pre">flash</span></code> from mid-size layers up. Inside Transformer Engine’s <code class="docutils literal notranslate"><span class="pre">te.autocast</span></code> the GEMM runs in FP8 or NVFP4, or the layer raises when it cannot honour the recipe. Only that GEMM is quantized: per-edge postacts (<code class="docutils literal notranslate"><span class="pre">forward_no_sum</span></code>, <code class="docutils literal notranslate"><span class="pre">save_act</span></code> statistics) and layers of other solvers are not. NVFP4 beats bf16 from about 512 outputs per layer, by up to 2x; narrower layers are faster left outside <code class="docutils literal notranslate"><span class="pre">te.autocast</span></code>.</p></td>
+<td><p>Included with <code class="docutils literal notranslate"><span class="pre">qkan</span></code>; FP8/NVFP4 need <code class="docutils literal notranslate"><span class="pre">transformer_engine[pytorch]&gt;=2.19</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">cutn</span></code></p></td>
 <td><p>GPU / CPU</p></td>
 <td><p>cuQuantum tensor network contraction. Best for extremely large layers near OOM.</p></td>
 <td><p>GPU: <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">cuquantum</span></code>, CPU: <code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">opt-einsum</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qml</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qml</span></code></p></td>
 <td><p>CPU</p></td>
 <td><p>PennyLane quantum circuits. For demonstration, not optimized.</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">pennylane</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">qiskit</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">qiskit</span></code></p></td>
 <td><p>IBM QPU</p></td>
 <td><p>IBM Quantum backends via Qiskit Runtime. For real quantum device inference.</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">qiskit</span> <span class="pre">qiskit-ibm-runtime</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">cudaq</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">cudaq</span></code></p></td>
 <td><p>QPU / GPU</p></td>
 <td><p>NVIDIA CUDA-Q. Supports AWS Braket QPUs, GPU simulators, and CPU simulators.</p></td>
 <td><p>See <a class="reference external" href="https://nvidia.github.io/cuda-quantum/">CUDA-Q installation</a></p></td>
@@ -181,7 +186,7 @@ Choose the right solver based on your hardware, model size, and deployment targe
 </ul>
 <p><strong>Recommendation</strong>: Start with <code class="docutils literal notranslate"><span class="pre">pz</span></code>. Only switch to <code class="docutils literal notranslate"><span class="pre">real</span></code> if you validate it on your task.</p>
 <p><code class="docutils literal notranslate"><span class="pre">flash</span></code>, <code class="docutils literal notranslate"><span class="pre">cute</span></code>, <code class="docutils literal notranslate"><span class="pre">cutile</span></code>, <code class="docutils literal notranslate"><span class="pre">flydsl</span></code> and <code class="docutils literal notranslate"><span class="pre">cutn</span></code> implement <code class="docutils literal notranslate"><span class="pre">pz</span></code>, <code class="docutils literal notranslate"><span class="pre">rpz</span></code> and <code class="docutils literal notranslate"><span class="pre">real</span></code>.
-<code class="docutils literal notranslate"><span class="pre">mlx</span></code> implements those and <code class="docutils literal notranslate"><span class="pre">mix</span></code>, and <code class="docutils literal notranslate"><span class="pre">qml</span></code> implements <code class="docutils literal notranslate"><span class="pre">pz</span></code> with fixed pre-activations.
+<code class="docutils literal notranslate"><span class="pre">mlx</span></code> and <code class="docutils literal notranslate"><span class="pre">te</span></code> implement those and <code class="docutils literal notranslate"><span class="pre">mix</span></code>, and <code class="docutils literal notranslate"><span class="pre">qml</span></code> implements <code class="docutils literal notranslate"><span class="pre">pz</span></code> with fixed pre-activations.
 Building a model with an ansatz the solver has no kernel for raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>: no other solver is run in its place.
 Use <code class="docutils literal notranslate"><span class="pre">exact</span></code> for <code class="docutils literal notranslate"><span class="pre">px</span></code> (which needs <code class="docutils literal notranslate"><span class="pre">preact_trainable=True</span></code>), <code class="docutils literal notranslate"><span class="pre">mix</span></code> and custom ansatzes.</p>
 </section>

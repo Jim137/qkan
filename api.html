@@ -320,6 +320,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#qkan.solver.cutn_solver"><code class="docutils literal notranslate"><span class="pre">cutn_solver()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#qkan.solver.flash_exact_solver"><code class="docutils literal notranslate"><span class="pre">flash_exact_solver()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#qkan.solver.flydsl_exact_solver"><code class="docutils literal notranslate"><span class="pre">flydsl_exact_solver()</span></code></a></li>
+<li class="toctree-l3"><a class="reference internal" href="#qkan.solver.fourier_layer"><code class="docutils literal notranslate"><span class="pre">fourier_layer()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#qkan.solver.get_registry"><code class="docutils literal notranslate"><span class="pre">get_registry()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#qkan.solver.get_solver"><code class="docutils literal notranslate"><span class="pre">get_solver()</span></code></a></li>
 <li class="toctree-l3"><a class="reference internal" href="#qkan.solver.interaction_of"><code class="docutils literal notranslate"><span class="pre">interaction_of()</span></code></a></li>
@@ -767,9 +768,10 @@ registered hooks while the latter silently ignores them.</p>
 Used for layer extension to refine the model.</p>
 <p>This model must have at least as many reps as <code class="docutils literal notranslate"><span class="pre">another_model</span></code> and
 be built with the same options otherwise: only the widths, the reps
-and <code class="docutils literal notranslate"><span class="pre">is_batchnorm</span></code> are checked. It is left in its own train or eval
-mode. The added reps start as the identity, so that every edge keeps
-its activation:</p>
+and <code class="docutils literal notranslate"><span class="pre">is_batchnorm</span></code> are checked, and for <code class="docutils literal notranslate"><span class="pre">solver=&quot;te&quot;</span></code> that the
+preact weights of <code class="docutils literal notranslate"><span class="pre">another_model</span></code> are 1. It is left in its own train
+or eval mode. The added reps start as the identity, so that every edge
+keeps its activation:</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;pz_encoding&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;rpz_encoding&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;mix&quot;</span></code>: kept. The reps of
 <code class="docutils literal notranslate"><span class="pre">another_model</span></code> become the first reps.</p></li>
@@ -1429,7 +1431,10 @@ returns the loss. Optional for most optimizers.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="qkan.QKANLayer.solver">
 <span class="sig-name descname"><span class="pre">solver</span></span><a class="headerlink" href="#qkan.QKANLayer.solver" title="Link to this definition"></a></dt>
-<dd><p>Solver to use, currently supports “qml”, “exact”, “flash”, “cutn”, “mlx” or custom callable</p>
+<dd><p>Solver to use, currently supports “qml”, “exact”, “flash”, “cutn”, “mlx” or custom callable.
+“te” computes the layer as one Fourier-feature GEMM, NVFP4 inside
+Transformer Engine’s autocast; it needs <code class="docutils literal notranslate"><span class="pre">fast_measure=False</span></code> and
+fixed preact weights (see <code class="docutils literal notranslate"><span class="pre">qkan.solver.te</span></code>)</p>
 <dl class="field-list simple">
 <dt class="field-odd">Type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>Union[<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)">str</a>, Callable]</p>
@@ -2950,7 +2955,8 @@ step — that’s the right behaviour for a genuine mismatch).</p>
 - cutn: cuQuantum tensor network contraction
 - qml: PennyLane quantum circuits
 - qiskit: IBM Quantum backends via Qiskit Runtime
-- cudaq: NVIDIA CUDA-Q backends (GPU-accelerated simulation or QPU)</p>
+- cudaq: NVIDIA CUDA-Q backends (GPU-accelerated simulation or QPU)
+- te: the whole layer as one Fourier-feature GEMM (NVFP4/FP8 via Transformer Engine)</p>
 <dl class="py class">
 <dt class="sig sig-object py" id="qkan.solver.DeviceProfile">
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">qkan.solver.</span></span><span class="sig-name descname"><span class="pre">DeviceProfile</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">num_qubits</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">edges</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">()</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">readout_error</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">gate_error_1q</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">gate_error_2q</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">t2_us</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">operational</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/solver/layout.html#DeviceProfile"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.solver.DeviceProfile" title="Link to this definition"></a></dt>
@@ -3548,6 +3554,17 @@ per-layer state checkpoints are written to memory</p></li>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>torch.Tensor, shape</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="qkan.solver.fourier_layer">
+<span class="sig-prename descclassname"><span class="pre">qkan.solver.</span></span><span class="sig-name descname"><span class="pre">fourier_layer</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">theta</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_weight</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preacts_bias</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">reps</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">weight</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">base_weight</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bias</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">base_activation</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/solver/te.html#fourier_layer"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.solver.fourier_layer" title="Link to this definition"></a></dt>
+<dd><p><code class="docutils literal notranslate"><span class="pre">sum_i</span> <span class="pre">weight</span> <span class="pre">*</span> <span class="pre">postacts</span> <span class="pre">+</span> <span class="pre">base_activation(x)</span> <span class="pre">&#64;</span> <span class="pre">base_weight.T</span> <span class="pre">+</span> <span class="pre">bias</span></code> as one GEMM.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">Tensor</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>

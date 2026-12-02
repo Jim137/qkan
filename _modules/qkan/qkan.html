@@ -128,6 +128,7 @@
     <span class="n">mlx_contracted_solver</span><span class="p">,</span>
     <span class="n">qml_solver</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.solver.te</span><span class="w"> </span><span class="kn">import</span> <span class="n">fourier_layer</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_checked_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">:</span> <span class="nb">bool</span><span class="p">):</span>
@@ -171,6 +172,19 @@
     <span class="k">return</span> <span class="n">c_dtype</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_te_options</span><span class="p">(</span>
+    <span class="n">solver</span><span class="p">,</span> <span class="n">fast_measure</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span> <span class="n">preact_init</span><span class="p">:</span> <span class="nb">bool</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""solver="te" rewrites each edge as a Fourier series, which is exact only</span>
+<span class="sd">    for unit preact weights and the |a|^2 - |b|^2 measurement. Run with</span>
+<span class="sd">    ``_checked_c_dtype``, before anything is built or reseeded."""</span>
+    <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span> <span class="ow">and</span> <span class="p">(</span><span class="n">fast_measure</span> <span class="ow">or</span> <span class="n">preact_trainable</span> <span class="ow">or</span> <span class="n">preact_init</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"solver='te' needs fast_measure=False, preact_trainable=False and "</span>
+            <span class="s2">"preact_init=False"</span>
+        <span class="p">)</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_names_device</span><span class="p">(</span><span class="n">named</span><span class="p">,</span> <span class="n">device</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">device</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Whether ``named``, a device attribute as the user gave it, is where</span>
 <span class="sd">    torch puts a tensor created on it: ``device``."""</span>
@@ -199,7 +213,10 @@
 <span class="sd">        device :</span>
 <span class="sd">            Device to use</span>
 <span class="sd">        solver : Union[str, Callable]</span>
-<span class="sd">            Solver to use, currently supports "qml", "exact", "flash", "cutn", "mlx" or custom callable</span>
+<span class="sd">            Solver to use, currently supports "qml", "exact", "flash", "cutn", "mlx" or custom callable.</span>
+<span class="sd">            "te" computes the layer as one Fourier-feature GEMM, NVFP4 inside</span>
+<span class="sd">            Transformer Engine's autocast; it needs ``fast_measure=False`` and</span>
+<span class="sd">            fixed preact weights (see ``qkan.solver.te``)</span>
 <span class="sd">        ansatz : Union[str, Callable]</span>
 <span class="sd">            Ansatz to use, "pz_encoding", "px_encoding", "rpz_encoding" or custom</span>
 <span class="sd">        qml_device : str</span>
@@ -273,6 +290,7 @@
                 <span class="s2">"mlx"</span><span class="p">,</span>
                 <span class="s2">"qiskit"</span><span class="p">,</span>
                 <span class="s2">"cudaq"</span><span class="p">,</span>
+                <span class="s2">"te"</span><span class="p">,</span>
             <span class="p">],</span>
             <span class="n">Callable</span><span class="p">,</span>
         <span class="p">]</span> <span class="o">=</span> <span class="s2">"exact"</span><span class="p">,</span>
@@ -299,6 +317,7 @@
         <span class="k">if</span> <span class="n">p_dim</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"p_dim must be 2 or 4, got </span><span class="si">{</span><span class="n">p_dim</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">_checked_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">)</span>
+        <span class="n">_check_te_options</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">fast_measure</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">,</span> <span class="n">preact_init</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">]</span> <span class="o">=</span> <span class="n">p_dim</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">solver_kwargs</span> <span class="o">=</span> <span class="n">solver_kwargs</span> <span class="ow">or</span> <span class="p">{}</span>
         <span class="c1"># Activation checkpointing for the rep loop (exact solver only).</span>
@@ -342,6 +361,7 @@
                 <span class="s2">"mlx"</span><span class="p">,</span>
                 <span class="s2">"qiskit"</span><span class="p">,</span>
                 <span class="s2">"cudaq"</span><span class="p">,</span>
+                <span class="s2">"te"</span><span class="p">,</span>
             <span class="p">],</span>
             <span class="n">Callable</span><span class="p">,</span>
         <span class="p">]</span> <span class="o">=</span> <span class="n">solver</span>
@@ -682,6 +702,8 @@
         <span class="n">unexpected_keys</span><span class="p">,</span>
         <span class="n">error_msgs</span><span class="p">,</span>
     <span class="p">):</span>
+        <span class="k">if</span> <span class="n">prefix</span> <span class="o">+</span> <span class="s2">"preacts_weight"</span> <span class="ow">in</span> <span class="n">state_dict</span><span class="p">:</span>  <span class="c1"># before the layer is written</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_check_te_preacts</span><span class="p">(</span><span class="n">state_dict</span><span class="p">[</span><span class="n">prefix</span> <span class="o">+</span> <span class="s2">"preacts_weight"</span><span class="p">])</span>
         <span class="c1"># Allow cross-p_dim checkpoint loading: when a known param's saved</span>
         <span class="c1"># shape doesn't match the current storage but the element count</span>
         <span class="c1"># agrees, reshape in place. Anything else falls through to PyTorch's</span>
@@ -713,6 +735,16 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_mask_is_identity</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">((</span><span class="bp">self</span><span class="o">.</span><span class="n">mask</span> <span class="o">==</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">())</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_pb_is_nonzero</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">postact_bias</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">any</span><span class="p">())</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_refresh_from_params</span><span class="p">()</span>  <span class="c1"># assign=True replaces the parameters</span>
+        <span class="c1"># A load_state_dict pre-hook of the layer can add the key after the check.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_te_preacts</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">preacts_weight</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_te_preacts</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""solver="te" folds each edge into Fourier coefficients, which only</span>
+<span class="sd">        holds for preact weight 1."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">bool</span><span class="p">((</span><span class="n">preacts_weight</span> <span class="o">==</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"solver='te' needs preacts_weight == 1, but got trained preact weights"</span>
+            <span class="p">)</span>
 
 <div class="viewcode-block" id="QKANLayer.to">
 <a class="viewcode-back" href="../../api.html#qkan.QKANLayer.to">[docs]</a>
@@ -963,15 +995,42 @@
             <span class="o">**</span><span class="bp">self</span><span class="o">.</span><span class="n">solver_kwargs</span><span class="p">,</span>
         <span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_forward_te</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">weight</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">base_weight</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
+        <span class="n">bias</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""solver="te": the layer as one GEMM, without the (B, O, I) postacts."""</span>
+        <span class="k">return</span> <span class="n">fourier_layer</span><span class="p">(</span>
+            <span class="n">x</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_theta_natural_v</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_preacts_w_natural_v</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_preacts_b_natural_v</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span>
+            <span class="n">weight</span><span class="o">=</span><span class="n">weight</span><span class="p">,</span>
+            <span class="n">base_weight</span><span class="o">=</span><span class="n">base_weight</span><span class="p">,</span>
+            <span class="n">bias</span><span class="o">=</span><span class="n">bias</span><span class="p">,</span>
+            <span class="n">base_activation</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">base_activation</span><span class="p">,</span>
+            <span class="n">ansatz</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">ansatz</span><span class="p">,</span>
+            <span class="n">fast_measure</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
+            <span class="n">out_dim</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">out_dim</span><span class="p">,</span>
+            <span class="n">checkpoint_reps</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">checkpoint_reps</span><span class="p">,</span>
+            <span class="o">**</span><span class="bp">self</span><span class="o">.</span><span class="n">solver_kwargs</span><span class="p">,</span>
+        <span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_forward_eval</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Inference path — uses pre-folded weights + aliased solver inputs."""</span>
         <span class="k">assert</span> <span class="n">x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">in_dim</span><span class="p">,</span> <span class="s2">"Invalid input dimension"</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">:</span>
             <span class="n">x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">bn</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
-        <span class="n">base_input</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">base_activation</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
         <span class="n">eff_pw</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_eff_pw</span>
         <span class="n">eff_base_w</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_eff_base_w</span>
         <span class="k">assert</span> <span class="n">eff_pw</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">eff_base_w</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_forward_te</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">eff_pw</span><span class="p">,</span> <span class="n">eff_base_w</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bias_sum</span><span class="p">)</span>
+        <span class="n">base_input</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">base_activation</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
         <span class="n">main</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_run_contracted_solver</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">eff_pw</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">main</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">base</span> <span class="o">=</span> <span class="n">F</span><span class="o">.</span><span class="n">linear</span><span class="p">(</span><span class="n">base_input</span><span class="p">,</span> <span class="n">eff_base_w</span><span class="p">,</span> <span class="n">bias</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_bias_sum</span><span class="p">)</span>
@@ -997,7 +1056,6 @@
         <span class="k">assert</span> <span class="n">x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">in_dim</span><span class="p">,</span> <span class="s2">"Invalid input dimension"</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">:</span>
             <span class="n">x</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">bn</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
-        <span class="n">base_input</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">base_activation</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
         <span class="n">pw_oi</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pw_oi</span>
         <span class="n">bw_oi</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_bw_oi</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mask_is_identity</span><span class="p">:</span>
@@ -1008,6 +1066,10 @@
             <span class="n">eff_pw</span> <span class="o">=</span> <span class="n">pw_oi</span> <span class="o">*</span> <span class="n">mask_oi</span>
             <span class="n">base_w</span> <span class="o">=</span> <span class="n">bw_oi</span> <span class="o">*</span> <span class="n">mask_oi</span>
         <span class="n">use_pb</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">postact_bias_trainable</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pb_is_nonzero</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span><span class="p">:</span>
+            <span class="n">bias</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pb_oi</span> <span class="o">*</span> <span class="n">eff_pw</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span> <span class="k">if</span> <span class="n">use_pb</span> <span class="k">else</span> <span class="kc">None</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_forward_te</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">eff_pw</span><span class="p">,</span> <span class="n">base_w</span><span class="p">,</span> <span class="n">bias</span><span class="p">)</span>
+        <span class="n">base_input</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">base_activation</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
 
         <span class="c1"># mlx: the circuit kernel also sums over the inputs. The postact bias</span>
         <span class="c1"># only shifts each output by sum_i pb * eff_pw, which stays in torch.</span>
@@ -1197,6 +1259,7 @@
             <span class="n">ba_trainable</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">ba_trainable</span><span class="p">,</span>
             <span class="n">is_batchnorm</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">,</span>
             <span class="n">c_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span>
+            <span class="n">fast_measure</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span>
             <span class="n">p_dim</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">,</span>
         <span class="p">)</span>
@@ -1330,6 +1393,7 @@
                 <span class="s2">"mlx"</span><span class="p">,</span>
                 <span class="s2">"qiskit"</span><span class="p">,</span>
                 <span class="s2">"cudaq"</span><span class="p">,</span>
+                <span class="s2">"te"</span><span class="p">,</span>
             <span class="p">],</span>
             <span class="n">Callable</span><span class="p">,</span>
         <span class="p">]</span> <span class="o">=</span> <span class="s2">"exact"</span><span class="p">,</span>
@@ -1417,6 +1481,7 @@
 <span class="sd">        """</span>
         <span class="nb">super</span><span class="p">(</span><span class="n">QKAN</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
         <span class="n">_checked_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">)</span>
+        <span class="n">_check_te_options</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">fast_measure</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">,</span> <span class="n">preact_init</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="n">seed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">torch</span><span class="o">.</span><span class="n">manual_seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
@@ -1441,6 +1506,7 @@
                 <span class="s2">"mlx"</span><span class="p">,</span>
                 <span class="s2">"qiskit"</span><span class="p">,</span>
                 <span class="s2">"cudaq"</span><span class="p">,</span>
+                <span class="s2">"te"</span><span class="p">,</span>
             <span class="p">],</span>
             <span class="n">Callable</span><span class="p">,</span>
         <span class="p">]</span> <span class="o">=</span> <span class="n">solver</span>
@@ -1639,9 +1705,10 @@
 
 <span class="sd">        This model must have at least as many reps as ``another_model`` and</span>
 <span class="sd">        be built with the same options otherwise: only the widths, the reps</span>
-<span class="sd">        and ``is_batchnorm`` are checked. It is left in its own train or eval</span>
-<span class="sd">        mode. The added reps start as the identity, so that every edge keeps</span>
-<span class="sd">        its activation:</span>
+<span class="sd">        and ``is_batchnorm`` are checked, and for ``solver="te"`` that the</span>
+<span class="sd">        preact weights of ``another_model`` are 1. It is left in its own train</span>
+<span class="sd">        or eval mode. The added reps start as the identity, so that every edge</span>
+<span class="sd">        keeps its activation:</span>
 
 <span class="sd">        - ``"pz_encoding"``, ``"rpz_encoding"``, ``"mix"``: kept. The reps of</span>
 <span class="sd">          ``another_model`` become the first reps.</span>
@@ -1673,6 +1740,7 @@
             <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">):</span>
                 <span class="k">continue</span>
             <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">src_layer</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">)</span>
+            <span class="n">layer</span><span class="o">.</span><span class="n">_check_te_preacts</span><span class="p">(</span><span class="n">src_layer</span><span class="o">.</span><span class="n">preacts_weight</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">layer</span><span class="o">.</span><span class="n">is_batchnorm</span> <span class="o">!=</span> <span class="n">src_layer</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                     <span class="sa">f</span><span class="s2">"Cannot initialize from another model: layer </span><span class="si">{</span><span class="n">l</span><span class="si">}</span><span class="s2"> has "</span>
@@ -1689,9 +1757,14 @@
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                     <span class="s2">"Cannot add reps to the real ansatz with frozen preacts and "</span>
                     <span class="s2">"keep the activation: each added rep applies Ry(x), which "</span>
-                    <span class="s2">"raises its frequency. Build the larger model with "</span>
-                    <span class="s2">"preact_trainable=True and call its "</span>
-                    <span class="s2">"initialize_from_another_model(model)"</span>
+                    <span class="s2">"raises its frequency. "</span>
+                    <span class="o">+</span> <span class="p">(</span>
+                        <span class="s2">"solver='te' needs frozen preacts, so it cannot add "</span>
+                        <span class="s2">"reps to this ansatz"</span>
+                        <span class="k">if</span> <span class="n">layer</span><span class="o">.</span><span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span>
+                        <span class="k">else</span> <span class="s2">"Build the larger model with preact_trainable=True "</span>
+                        <span class="s2">"and call its initialize_from_another_model(model)"</span>
+                    <span class="p">)</span>
                 <span class="p">)</span>
         <span class="n">count</span> <span class="o">=</span> <span class="o">-</span><span class="mi">2</span>
         <span class="k">for</span> <span class="n">l</span><span class="p">,</span> <span class="n">layer</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">):</span>
@@ -2707,6 +2780,7 @@
             <span class="n">postact_bias_trainable</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">postact_bias_trainable</span><span class="p">,</span>
             <span class="n">base_activation</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">base_activation</span><span class="p">,</span>
             <span class="n">ba_trainable</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">ba_trainable</span><span class="p">,</span>
+            <span class="n">fast_measure</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
             <span class="n">save_act</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">save_act</span><span class="p">,</span>
             <span class="n">c_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span>
@@ -2829,6 +2903,7 @@
             <span class="n">postact_bias_trainable</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">postact_bias_trainable</span><span class="p">,</span>
             <span class="n">base_activation</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">base_activation</span><span class="p">,</span>
             <span class="n">ba_trainable</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">ba_trainable</span><span class="p">,</span>
+            <span class="n">fast_measure</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
             <span class="n">save_act</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">save_act</span><span class="p">,</span>
             <span class="n">c_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span>

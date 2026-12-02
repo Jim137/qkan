@@ -99,6 +99,7 @@
 
 <span class="sd">  cute   -&gt; qkan.solver.cute_activation.CuTeActivation</span>
 <span class="sd">  flash  -&gt; qkan.solver.triton_activation.TritonActivation</span>
+<span class="sd">  te     -&gt; torch.nn equivalent, marked for its feature kernel to fuse</span>
 <span class="sd">  cutile -&gt; qkan.solver.cutile_activation.CuTileActivation</span>
 <span class="sd">  flydsl -&gt; qkan.solver.flydsl.flydsl_activation.FlyDSLActivation</span>
 <span class="sd">  other  -&gt; torch.nn equivalent (SiLU, GELU, ReLU, Tanh, Sigmoid)</span>
@@ -167,7 +168,11 @@
 
         <span class="k">return</span> <span class="n">FlyDSLActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
 
-    <span class="k">return</span> <span class="n">_TORCH_ACTIVATIONS</span><span class="p">[</span><span class="n">k</span><span class="p">]()</span></div>
+    <span class="n">act</span> <span class="o">=</span> <span class="n">_TORCH_ACTIVATIONS</span><span class="p">[</span><span class="n">k</span><span class="p">]()</span>
+    <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span><span class="p">:</span>
+        <span class="c1"># On CUDA the feature kernel computes it; everywhere else the module does.</span>
+        <span class="n">act</span><span class="o">.</span><span class="n">_te_kind</span> <span class="o">=</span> <span class="n">k</span>  <span class="c1"># type: ignore[assignment]</span>
+    <span class="k">return</span> <span class="n">act</span></div>
 
 </pre></div>
 
