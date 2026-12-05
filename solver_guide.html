@@ -51,6 +51,7 @@
 <li class="toctree-l1"><a class="reference internal" href="intro.html">Introduction</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Solver Guide</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#solver-overview">Solver Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#switching-solvers">Switching Solvers</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#ansatz-choice">Ansatz Choice</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#mixed-precision">Mixed Precision</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#apple-silicon-mlx">Apple Silicon (MLX)</a></li>
@@ -176,6 +177,30 @@ Choose the right solver based on your hardware, model size, and deployment targe
 </tr>
 </tbody>
 </table>
+</section>
+<section id="switching-solvers">
+<h2>Switching Solvers<a class="headerlink" href="#switching-solvers" title="Link to this heading"></a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">set_solver</span></code> switches a built model, or a single layer, to another solver and keeps its parameters:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">model</span> <span class="o">=</span> <span class="n">QKAN</span><span class="p">([</span><span class="mi">2</span><span class="p">,</span> <span class="mi">8</span><span class="p">,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">solver</span><span class="o">=</span><span class="s2">"flash"</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s2">"cuda"</span><span class="p">)</span>
+<span class="c1"># ... train ...</span>
+<span class="n">model</span><span class="o">.</span><span class="n">set_solver</span><span class="p">(</span><span class="s2">"exact"</span><span class="p">)</span>   <span class="c1"># the flash kernels need CUDA</span>
+<span class="n">model</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="s2">"cpu"</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>The result is the model you would get by building it with the new solver and loading the same state dict:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">c_dtype</span></code> stays as it was requested unless you pass a new one: <code class="docutils literal notranslate"><span class="pre">model.set_solver(&quot;flash&quot;,</span> <span class="pre">c_dtype=torch.bfloat16)</span></code>.</p></li>
+<li><p>If the new solver has no path for the kept <code class="docutils literal notranslate"><span class="pre">c_dtype</span></code>, the error says so: pass one it has, for example <code class="docutils literal notranslate"><span class="pre">model.set_solver(&quot;exact&quot;,</span> <span class="pre">c_dtype=torch.complex64)</span></code> for a <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code> model with a <code class="docutils literal notranslate"><span class="pre">pz</span></code> ansatz.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">solver_kwargs</span></code> are not carried over: pass the new solver’s options with the call.</p></li>
+<li><p>A base activation given by name (the default <code class="docutils literal notranslate"><span class="pre">&quot;silu&quot;</span></code>) is rebuilt for the new solver; a module or function you passed in is kept.</p></li>
+<li><p>A choice made with <code class="docutils literal notranslate"><span class="pre">set_fused_epilogue()</span></code> is kept; otherwise the fused epilogue follows the new solver’s default.</p></li>
+</ul>
+<p>A refusal leaves the model as it was: <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> for an ansatz, depth or <code class="docutils literal notranslate"><span class="pre">c_dtype</span></code> the new solver cannot take, <code class="docutils literal notranslate"><span class="pre">ImportError</span></code> for an activation kernel that is not installed.
+<code class="docutils literal notranslate"><span class="pre">te</span></code> also refuses a model with <code class="docutils literal notranslate"><span class="pre">fast_measure=True</span></code>, <code class="docutils literal notranslate"><span class="pre">preact_trainable=True</span></code>, <code class="docutils literal notranslate"><span class="pre">preact_init=True</span></code> or preact weights other than 1, as it does when such a model is built or loaded.
+Assigning <code class="docutils literal notranslate"><span class="pre">model.solver</span></code> or <code class="docutils literal notranslate"><span class="pre">layer.solver</span></code> directly raises <code class="docutils literal notranslate"><span class="pre">AttributeError</span></code>.
+A named solver and a custom callable cannot be exchanged for one another unless the ansatz is a callable too, because a callable solver reads <code class="docutils literal notranslate"><span class="pre">theta</span></code> in the layout of <code class="docutils literal notranslate"><span class="pre">theta_size</span></code>.
+Switch the layers of a <code class="docutils literal notranslate"><span class="pre">QKAN</span></code> through the model: <code class="docutils literal notranslate"><span class="pre">refine()</span></code> and pruning rebuild from the model’s own solver, and refuse once a layer was switched on its own.
+CUDA graphs captured before the switch are stale: <code class="docutils literal notranslate"><span class="pre">compile_inference</span></code> captures again, and the callables of <code class="docutils literal notranslate"><span class="pre">make_graphed_inference</span></code> and <code class="docutils literal notranslate"><span class="pre">make_graphed_train_step</span></code> raise until you capture again.</p>
 </section>
 <section id="ansatz-choice">
 <h2>Ansatz Choice<a class="headerlink" href="#ansatz-choice" title="Link to this heading"></a></h2>

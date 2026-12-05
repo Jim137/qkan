@@ -92,6 +92,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKAN.fast_measure"><code class="docutils literal notranslate"><span class="pre">QKAN.fast_measure</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKAN.save_act"><code class="docutils literal notranslate"><span class="pre">QKAN.save_act</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKAN.seed"><code class="docutils literal notranslate"><span class="pre">QKAN.seed</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#qkan.QKAN.set_solver"><code class="docutils literal notranslate"><span class="pre">QKAN.set_solver()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKAN.to"><code class="docutils literal notranslate"><span class="pre">QKAN.to()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKAN.param_size"><code class="docutils literal notranslate"><span class="pre">QKAN.param_size</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKAN.forward"><code class="docutils literal notranslate"><span class="pre">QKAN.forward()</span></code></a></li>
@@ -165,6 +166,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKANLayer.param_size"><code class="docutils literal notranslate"><span class="pre">QKANLayer.param_size</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKANLayer.x0"><code class="docutils literal notranslate"><span class="pre">QKANLayer.x0</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKANLayer.forward"><code class="docutils literal notranslate"><span class="pre">QKANLayer.forward()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#qkan.QKANLayer.set_solver"><code class="docutils literal notranslate"><span class="pre">QKANLayer.set_solver()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKANLayer.set_fused_epilogue"><code class="docutils literal notranslate"><span class="pre">QKANLayer.set_fused_epilogue()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKANLayer.reset_parameters"><code class="docutils literal notranslate"><span class="pre">QKANLayer.reset_parameters()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#qkan.QKANLayer.forward_no_sum"><code class="docutils literal notranslate"><span class="pre">QKANLayer.forward_no_sum()</span></code></a></li>
@@ -727,6 +729,21 @@ When False, the exact solver simulates the exact measurement process of quantum 
 <dl class="field-list simple">
 <dt class="field-odd">Type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)">int</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="qkan.QKAN.set_solver">
+<span class="sig-name descname"><span class="pre">set_solver</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">solver</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">c_dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">solver_kwargs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/qkan.html#QKAN.set_solver"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.QKAN.set_solver" title="Link to this definition"></a></dt>
+<dd><p>Switch the model and every layer to another solver, keeping the
+parameters.</p>
+<p>See <a class="reference internal" href="#qkan.QKANLayer.set_solver" title="qkan.QKANLayer.set_solver"><code class="xref py py-meth docutils literal notranslate"><span class="pre">QKANLayer.set_solver()</span></code></a>. Without <code class="docutils literal notranslate"><span class="pre">c_dtype</span></code> each layer keeps
+its own. If the model or one layer refuses, the whole model stays as
+it was.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></a></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1728,6 +1745,41 @@ this function, one should call the <code class="xref py py-class docutils litera
 instead of this since the former takes care of running the
 registered hooks while the latter silently ignores them.</p>
 </div>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="qkan.QKANLayer.set_solver">
+<span class="sig-name descname"><span class="pre">set_solver</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">solver</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">c_dtype</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">solver_kwargs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/qkan/qkan.html#QKANLayer.set_solver"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#qkan.QKANLayer.set_solver" title="Link to this definition"></a></dt>
+<dd><p>Switch the layer to another solver, keeping its parameters.</p>
+<p>Afterwards the layer is what a layer built with <code class="docutils literal notranslate"><span class="pre">solver=solver</span></code> and
+loaded with this one’s state dict is. A base activation that was
+given by name is rebuilt for the new solver; a module or function
+that was passed in stays.</p>
+<p>The layers of a <a class="reference internal" href="#qkan.QKAN" title="qkan.QKAN"><code class="xref py py-class docutils literal notranslate"><span class="pre">QKAN</span></code></a> are switched through
+<a class="reference internal" href="#qkan.QKAN.set_solver" title="qkan.QKAN.set_solver"><code class="xref py py-meth docutils literal notranslate"><span class="pre">QKAN.set_solver()</span></code></a>: <code class="docutils literal notranslate"><span class="pre">refine()</span></code> and pruning rebuild from the
+model’s own solver, and refuse once a layer was switched on its own.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>solver</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><em>Callable</em>) – The solver to run from now on.</p></li>
+<li><p><strong>c_dtype</strong> (<em>torch.dtype</em><em>, </em><em>optional</em>) – Compute dtype for the new solver, default: the one the layer
+was built with or last switched to.</p></li>
+<li><p><strong>solver_kwargs</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>, </em><em>optional</em>) – Options for the new solver. Those of the previous solver are
+not carried over.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></a></span></p>
+</dd>
+</dl>
+<p>Raises, leaving the layer as it was: <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> if the solver has
+no kernel for the layer’s ansatz, depth or <code class="docutils literal notranslate"><span class="pre">c_dtype</span></code>, if <code class="docutils literal notranslate"><span class="pre">&quot;te&quot;</span></code>
+is asked of a layer with <code class="docutils literal notranslate"><span class="pre">fast_measure=True</span></code>,
+<code class="docutils literal notranslate"><span class="pre">preact_trainable=True</span></code>, <code class="docutils literal notranslate"><span class="pre">preact_init=True</span></code> or preact weights
+other than 1, or if one of the old and the new solver is a callable
+and the other a name (a callable reads theta in the layout of
+<code class="docutils literal notranslate"><span class="pre">theta_size</span></code>, so this holds unless the ansatz is a callable too);
+<code class="docutils literal notranslate"><span class="pre">ImportError</span></code> if the solver’s backend is not installed.</p>
 </dd></dl>
 
 <dl class="py method">

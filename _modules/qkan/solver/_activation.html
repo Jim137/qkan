@@ -104,13 +104,14 @@
 <span class="sd">  flydsl -&gt; qkan.solver.flydsl.flydsl_activation.FlyDSLActivation</span>
 <span class="sd">  other  -&gt; torch.nn equivalent (SiLU, GELU, ReLU, Tanh, Sigmoid)</span>
 
-<span class="sd">A backend that isn't installed raises its own ImportError here, which is when</span>
-<span class="sd">the layer is built; the torch.nn equivalent is never substituted for it.</span>
+<span class="sd">A backend that isn't installed raises its own ImportError here, when the</span>
+<span class="sd">layer is built or switched (set_solver); the torch.nn equivalent is never</span>
+<span class="sd">substituted for it.</span>
 <span class="sd">"""</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Callable</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch</span><span class="w"> </span><span class="kn">import</span> <span class="n">nn</span>
 
@@ -145,35 +146,50 @@
     <span class="k">return</span> <span class="n">k</span>
 
 
+<span class="c1"># Set on a module that make_base_activation built from a name.</span>
+<span class="n">_KIND_ATTR</span> <span class="o">=</span> <span class="s2">"_qkan_kind"</span>
+
+
 <div class="viewcode-block" id="make_base_activation">
 <a class="viewcode-back" href="../../../api.html#qkan.solver.make_base_activation">[docs]</a>
 <span class="k">def</span><span class="w"> </span><span class="nf">make_base_activation</span><span class="p">(</span><span class="n">kind</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">solver</span><span class="p">:</span> <span class="nb">object</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Return an nn.Module computing the named activation, matched to the solver."""</span>
     <span class="n">k</span> <span class="o">=</span> <span class="n">_normalize_kind</span><span class="p">(</span><span class="n">kind</span><span class="p">)</span>
 
+    <span class="n">act</span><span class="p">:</span> <span class="n">nn</span><span class="o">.</span><span class="n">Module</span>
     <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"cute"</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">.cute.cute_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">CuTeActivation</span>
 
-        <span class="k">return</span> <span class="n">CuTeActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
+        <span class="n">act</span> <span class="o">=</span> <span class="n">CuTeActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
     <span class="k">elif</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"flash"</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">.flash.triton_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">TritonActivation</span>
 
-        <span class="k">return</span> <span class="n">TritonActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
+        <span class="n">act</span> <span class="o">=</span> <span class="n">TritonActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
     <span class="k">elif</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"cutile"</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">.cutile.cutile_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">CuTileActivation</span>
 
-        <span class="k">return</span> <span class="n">CuTileActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
+        <span class="n">act</span> <span class="o">=</span> <span class="n">CuTileActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
     <span class="k">elif</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"flydsl"</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">.flydsl.flydsl_activation</span><span class="w"> </span><span class="kn">import</span> <span class="n">FlyDSLActivation</span>
 
-        <span class="k">return</span> <span class="n">FlyDSLActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
-
-    <span class="n">act</span> <span class="o">=</span> <span class="n">_TORCH_ACTIVATIONS</span><span class="p">[</span><span class="n">k</span><span class="p">]()</span>
-    <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span><span class="p">:</span>
-        <span class="c1"># On CUDA the feature kernel computes it; everywhere else the module does.</span>
-        <span class="n">act</span><span class="o">.</span><span class="n">_te_kind</span> <span class="o">=</span> <span class="n">k</span>  <span class="c1"># type: ignore[assignment]</span>
+        <span class="n">act</span> <span class="o">=</span> <span class="n">FlyDSLActivation</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">act</span> <span class="o">=</span> <span class="n">_TORCH_ACTIVATIONS</span><span class="p">[</span><span class="n">k</span><span class="p">]()</span>
+        <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span><span class="p">:</span>
+            <span class="c1"># On CUDA the feature kernel computes it; everywhere else the module does.</span>
+            <span class="n">act</span><span class="o">.</span><span class="n">_te_kind</span> <span class="o">=</span> <span class="n">k</span>  <span class="c1"># type: ignore[assignment]</span>
+    <span class="nb">setattr</span><span class="p">(</span><span class="n">act</span><span class="p">,</span> <span class="n">_KIND_ATTR</span><span class="p">,</span> <span class="n">k</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">act</span></div>
 
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">rematch_base_activation</span><span class="p">(</span><span class="n">activation</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">solver</span><span class="p">:</span> <span class="nb">object</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""``activation`` rebuilt for ``solver`` if make_base_activation built it</span>
+<span class="sd">    from a name; a module or function the user passed in is returned as is."""</span>
+    <span class="n">kind</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">activation</span><span class="p">,</span> <span class="n">_KIND_ATTR</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">kind</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">activation</span>
+    <span class="k">return</span> <span class="n">make_base_activation</span><span class="p">(</span><span class="n">kind</span><span class="p">,</span> <span class="n">solver</span><span class="p">)</span><span class="o">.</span><span class="n">train</span><span class="p">(</span><span class="n">activation</span><span class="o">.</span><span class="n">training</span><span class="p">)</span>
 </pre></div>
 
            </div>
