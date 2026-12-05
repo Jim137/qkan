@@ -209,6 +209,21 @@ REFUSED = {
         (_custom_solver,),
         "cannot switch between a named solver and a callable",
     ),
+    "te with the fast measurement": (
+        {},
+        ("te",),
+        "solver='te' needs fast_measure=False",
+    ),
+    "te with trainable preacts": (  # their weights are all still 1
+        dict(fast_measure=False, preact_trainable=True),
+        ("te",),
+        "solver='te' needs fast_measure=False",
+    ),
+    "te with initialised preacts": (
+        dict(fast_measure=False, preact_init=True),
+        ("te",),
+        "solver='te' needs fast_measure=False",
+    ),
 }
 
 
@@ -453,6 +468,65 @@ def test_data_parallel_replicates_a_module_solver():
     model = QKAN([3, 2], solver=_ModuleSolver(), theta_size=[1]).to("cuda")
     out = nn.DataParallel(model, device_ids=[0, 0])(torch.rand(8, 3, device="cuda"))
     assert out.shape == (8, 2)
+
+
+# ---------------------------------------------------------------- te
+
+
+@pytest.mark.parametrize("training", [True, False], ids=["train", "eval"])
+@pytest.mark.parametrize("ansatz", ["pz_encoding", "rpz_encoding", "real", "mix"])
+@pytest.mark.parametrize("old, new", [("exact", "te"), ("te", "exact")])
+def test_te_matches_a_model_built_with_it(old, new, ansatz, training):
+    """solver="te" runs the layer as one GEMM, not through the solver function,
+    and marks the base activation for its feature kernel."""
+    options = dict(ansatz=ansatz, fast_measure=False, postact_bias_trainable=True)
+    model = _model(old, **options).train(training)
+    ref = _rebuilt(model, new, **options)
+
+    model.set_solver(new)
+
+    for layer, ref_layer in zip(model.layers, ref.layers):
+        assert layer.solver == new
+        assert layer.c_dtype == ref_layer.c_dtype
+        assert layer._solver_fn is ref_layer._solver_fn
+        marks = [vars(m.base_activation).get("_te_kind") for m in (layer, ref_layer)]
+        assert marks[0] == marks[1] == ("silu" if new == "te" else None)
+    x = torch.rand(8, 3, device=DEVICE)
+    out, want = model(x), ref(x)
+    assert torch.equal(out, want)
+    for grad, ref_grad in zip(_grads(model, out), _grads(ref, want)):
+        assert (grad is None) == (ref_grad is None)
+        assert grad is None or torch.equal(grad, ref_grad)
+
+
+def test_te_refuses_trained_preact_weights():
+    """As when a te model loads them: the rewrite holds for preact weight 1."""
+    model = _model("exact", fast_measure=False)
+    with torch.no_grad():
+        model.layers[1].preacts_weight.view(-1)[0] = 2.0  # layer 0 could switch
+    x = torch.rand(8, 3, device=DEVICE)
+    state, out = _snapshot(model), model(x)
+    for module in (model, model.layers[1]):
+        with pytest.raises(ValueError, match="solver='te' needs preacts_weight == 1"):
+            module.set_solver("te")
+        assert _snapshot(model) == state
+    assert torch.equal(model(x), out)
+
+
+@needs_flash
+def test_te_and_a_kernel_solver_exchange_the_base_activation():
+    from qkan.solver.flash.triton_activation import TritonActivation
+
+    model = _model("flash", "cuda", fast_measure=False)
+    model.set_solver("te")
+    for module in (model, *model.layers):
+        assert isinstance(module.base_activation, nn.SiLU)
+        assert module.base_activation._te_kind == "silu"
+    x = torch.rand(8, 3, device="cuda")
+    assert torch.equal(model(x), _rebuilt(model, "te", "cuda", fast_measure=False)(x))
+    model.set_solver("flash")
+    for module in (model, *model.layers):
+        assert isinstance(module.base_activation, TritonActivation)
 
 
 # ---------------------------------------------------------------- activation
