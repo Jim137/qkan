@@ -130,6 +130,20 @@ def test_gradients_match_autograd(ansatz, preacts_trainable, reps, group):
     assert_gradients_match(inputs, reps, config)
 
 
+@pytest.mark.parametrize("ansatz, preacts_trainable", CIRCUITS)
+def test_no_reps(ansatz, preacts_trainable):
+    """With reps=0 no gate encodes the input, so its gradient is zero. theta
+    keeps the gradient of the final rotation, which the real ansatz lacks."""
+    inputs, reps, config = circuits(ansatz, preacts_trainable, 0)
+    got = dict(zip(NAMES, gradients(shifted, inputs, reps, config)))
+    if ansatz != "real":
+        want = gradients(exact, inputs, reps, config)[1]
+        assert want.abs().max() > 1e-2
+        assert_close(got.pop("theta"), want, "theta")
+    for name, grad in got.items():
+        assert grad is None or not grad.any(), name
+
+
 def test_group_tiled_over_the_inputs():
     """A group of 2 is tiled over 3 inputs (g0, g1, g0) for every output."""
     assert_gradients_match(*circuits("rpz_encoding", False, 2, group=(2,), in_dim=3))

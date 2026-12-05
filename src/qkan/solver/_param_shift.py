@@ -107,13 +107,11 @@ class ParamShift(torch.autograd.Function):
         elif need_x or need_weight or need_bias:
             # The encoding gate of rep l has the angle w_l * x + b_l: shifting
             # b_l shifts that gate alone, and the chain rule gives the rest.
-            derivative = torch.stack(
-                [
-                    shift_derivative("preacts_bias", preacts_bias, (..., l))
-                    for l in range(reps)
-                ],
-                dim=-1,
-            )
+            derivative = grad_output.new_zeros(*grad_output.shape, reps)
+            for l in range(reps):
+                derivative[..., l] = shift_derivative(
+                    "preacts_bias", preacts_bias, (..., l)
+                )
             grad_x, grad_weight, grad_bias = torch.autograd.grad(
                 angles,
                 inputs,
