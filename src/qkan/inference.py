@@ -418,7 +418,8 @@ def _refuse_stale(epoch: int) -> None:
     if epoch != _kernel_epoch:
         raise RuntimeError(
             "this graph was captured before a solver was switched "
-            "(set_solver) and would replay the old kernels: capture again"
+            "(set_solver) or edges were removed (remove_edge, remove_node, "
+            "prune_edge) and would replay the old kernels: capture again"
         )
 
 
@@ -426,8 +427,10 @@ def invalidate_captured_graphs() -> None:
     """Mark every graph captured so far as stale.
 
     For a change to what a module's forward launches, as opposed to the values
-    it reads: ``QKANLayer.set_solver`` calls it. A ``CompiledInference``
-    captures again on its next call; the callables of
+    it reads: ``QKANLayer.set_solver`` calls it, and so does the removal of
+    edges (``remove_edge``, ``remove_node``, ``prune_edge``), after which the
+    forward multiplies by the mask or reads newly folded weights. A
+    ``CompiledInference`` captures again on its next call; the callables of
     ``make_graphed_inference`` and ``make_graphed_train_step`` raise.
     """
     global _kernel_epoch

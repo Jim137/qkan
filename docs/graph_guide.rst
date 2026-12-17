@@ -288,6 +288,7 @@ Caveats
    ``CompiledInference`` drops its graphs on ``train()`` / ``eval()``, on every cast or move and on every ``load_state_dict``, also when these come through a parent module.
    Changing the wrapped module directly (``wrapper.module``) requires ``CompiledInference.clear_cache()``.
    The low-level helpers cannot notice any of this: capture again after casting, moving or reloading the model.
+   Removing edges is noticed: ``remove_edge``, ``remove_node`` and ``prune_edge`` invalidate the captured graphs of every model, as ``set_solver`` does, so ``CompiledInference`` captures again on its next call and the callables of ``make_graphed_inference`` and ``make_graphed_train_step`` raise ``RuntimeError`` until you capture them again.
 
 **Non-graph-safe ops break full-model capture.**
    Python control flow on tensor values, ``.item()``, ``.cpu()``, CPU
