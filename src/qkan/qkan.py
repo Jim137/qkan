@@ -952,7 +952,7 @@ class QKANLayer(nn.Module):
                 for i in range(self.in_dim):
                     postacts[:, j, i] = qml_solver(
                         x=x[:, i],
-                        theta=theta_v[i, j],
+                        theta=theta_v[j, i],
                         reps=self.reps,
                         device=self.device,
                         qml_device=self.qml_device,
@@ -1203,26 +1203,7 @@ class QKANLayer(nn.Module):
         pw_solver_v = self._preacts_w_natural()
         pb_solver_v = self._preacts_b_natural()
         if self.solver == "qml":
-            postacts = torch.cat(
-                [
-                    torch.stack(
-                        [
-                            qml_solver(
-                                x=x[:, i],
-                                theta=theta_v[i, j],
-                                reps=self.reps,
-                                device=self.device,
-                                qml_device=self.qml_device,
-                            )
-                            for i in range(self.in_dim)
-                        ],
-                    )
-                    .unsqueeze(-1)
-                    .permute(1, 2, 0)
-                    for j in range(self.out_dim)
-                ],
-                dim=1,
-            ).to(self.p_dtype)
+            postacts = self._run_solver(x, theta_v, pw_solver_v, pb_solver_v)
         elif isinstance(self.solver, str) and self.solver in get_registry():
             postacts = get_solver(self.solver)(
                 x,
