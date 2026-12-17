@@ -42,6 +42,8 @@ from typing import Any, Optional
 
 import torch
 
+from .solver._utils import _first_order_only
+
 try:
     import triton  # type: ignore
     import triton.language as tl  # type: ignore
@@ -650,8 +652,6 @@ class QKANEpilogue(torch.autograd.Function):
         base_input: torch.Tensor,
         base_w: torch.Tensor,
     ) -> torch.Tensor:
-        # Save the layout the kernels need, so the backward doesn't copy again.
-        postacts = postacts.contiguous()
         ctx.save_for_backward(postacts, eff_pw, pb, base_input, base_w)
         ctx.has_pb = pb is not None
         return qkan_epilogue_forward(postacts, eff_pw, pb, base_input, base_w, None)
@@ -677,6 +677,19 @@ class QKANEpilogue(torch.autograd.Function):
         gp, gpw, gpb, gbi, gbw = qkan_epilogue_backward(
             grad_out, postacts, eff_pw, pb, base_input, base_w, needs
         )
+        message = (
+            "the fused epilogue has no second derivatives, so its gradients "
+            "cannot be differentiated; turn it off with "
+            "layer.set_fused_epilogue(False) and use solver='exact' for "
+            "higher-order gradients"
+        )
+        # The kernel's three gradients have no graph, so each is tied to the
+        # tensors it is a function of; the matmuls keep theirs.
+        #   grad_postacts = grad_out * eff_pw
+        #   grad_pb       = eff_pw * sum_b grad_out
+        #   grad_eff_pw   = sum_b grad_out * (postacts + pb)
+        gp, gpb = _first_order_only((gp, gpb), (eff_pw, grad_out), message)
+        (gpw,) = _first_order_only((gpw,), (postacts, pb, grad_out), message)
         # When pb is None, the slot is also None.
         return gp, gpw, gpb, gbi, gbw
 

@@ -34,6 +34,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from .._utils import _first_order_only
+
 try:
     from .cute_ops import (
         _ACTIVATION_KIND_MAP,
@@ -76,6 +78,16 @@ class _CuTeActivation(torch.autograd.Function):
             grad_y = grad_y.to(x.dtype)
         grad_x = cute_activation_backward(
             grad_y.contiguous(), x, ctx.kind, c_dtype=x.dtype
+        )
+        (grad_x,) = _first_order_only(
+            (grad_x,),
+            # relu's gradient is grad_y where x > 0: constant in x.
+            (grad_y,) if ctx.kind == "relu" else (x, grad_y),
+            "CuTeActivation (the base activation of solver='cute') has no "
+            "second derivatives, so its gradients cannot be differentiated; "
+            "use solver='exact' (or solver='te' for a loss on a derivative in "
+            "the layer input), or a torch.nn activation where this activation "
+            "is used on its own",
         )
         return grad_x, None
 

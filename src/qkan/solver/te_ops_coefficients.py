@@ -30,7 +30,7 @@ import torch
 import triton  # type: ignore
 import triton.language as tl  # type: ignore
 
-from .flydsl.flydsl_ops import _first_order_only
+from ._utils import _first_order_only
 
 _INV_SQRT2 = tl.constexpr(0.7071067811865476)
 _TWO_PI = tl.constexpr(6.283185307179586)

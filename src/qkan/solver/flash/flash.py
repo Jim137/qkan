@@ -16,7 +16,12 @@
 import torch
 
 from .._base import QKANSolver, register
-from .._utils import _cast_grads_to_dtype, check_ansatz, check_c_dtype
+from .._utils import (
+    _cast_grads_to_dtype,
+    _first_order_only,
+    check_ansatz,
+    check_c_dtype,
+)
 from .launch_policy import DEFAULT_POLICY_NAME
 
 try:
@@ -68,6 +73,13 @@ def _check_flash(ansatz, c_dtype: torch.dtype) -> None:
             "torch.complex64 / torch.float32, torch.bfloat16, torch.float16 and "
             "torch.float8_e4m3fn",
         )
+
+
+_NO_SECOND_DERIVATIVES = (
+    "the flash solver has no second derivatives, so its gradients cannot be "
+    "differentiated; use solver='exact' for higher-order gradients, or "
+    "solver='te' for a loss on a derivative in the layer input"
+)
 
 
 class _FlashFunction(torch.autograd.Function):
@@ -180,11 +192,13 @@ class _FlashFunction(torch.autograd.Function):
                 grad_x, grad_theta, grad_pw, grad_pb, x.dtype
             )
 
+        grads = _first_order_only(
+            (grad_x, grad_theta, grad_pw, grad_pb),
+            (x, theta, preacts_w, preacts_b, grad_output),
+            _NO_SECOND_DERIVATIVES,
+        )
         return (
-            grad_x,
-            grad_theta,
-            grad_pw,
-            grad_pb,
+            *grads,
             None,  # reps
             None,  # fast_measure
             None,  # preacts_trainable
