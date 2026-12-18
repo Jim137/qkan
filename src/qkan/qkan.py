@@ -50,7 +50,20 @@ from .solver import (
     qml_solver,
 )
 from .solver._activation import rematch_base_activation
+from .solver.cuqml import (
+    MULTI_QUBIT_ANSATZES,
+    check_fast_measure,
+    check_n_qubits,
+    theta_width,
+)
 from .solver.te import fourier_layer
+
+
+def _default_c_dtype(solver, ansatz):
+    """What ``c_dtype=None`` means. cuqml has no bfloat16 path."""
+    if ansatz == "real" and solver != "cuqml":
+        return torch.bfloat16
+    return torch.complex64
 
 
 def _checked_c_dtype(solver, ansatz, c_dtype, reps: int, preact_trainable: bool):
@@ -62,11 +75,17 @@ def _checked_c_dtype(solver, ansatz, c_dtype, reps: int, preact_trainable: bool)
     switched. Callable solvers are not checked.
     """
     if c_dtype is None:
-        c_dtype = torch.bfloat16 if ansatz == "real" else torch.complex64
+        c_dtype = _default_c_dtype(solver, ansatz)
     if not isinstance(solver, str):
         if not callable(solver):
             raise ValueError(f"solver must be a name or a callable, got {solver!r}")
         return c_dtype
+    if ansatz in MULTI_QUBIT_ANSATZES and solver != "cuqml":
+        raise ValueError(
+            f"ansatz {ansatz!r} is a multi-qubit circuit, which only "
+            "solver='cuqml' simulates: build the model with solver='cuqml', or "
+            "use a single-qubit ansatz with solver='flash'."
+        )
     if solver == "qml":
         # The qml circuit is pz_encoding on the raw input.
         if ansatz not in ("pz_encoding", "pz"):
@@ -106,7 +125,10 @@ def _check_te_options(
 ) -> None:
     """solver="te" rewrites each edge as a Fourier series, which is exact only
     for unit preact weights and the |a|^2 - |b|^2 measurement. Run with
-    ``_checked_c_dtype``, before anything is built, reseeded or switched."""
+    ``_checked_c_dtype``, before anything is built, reseeded or switched.
+    Also where solver="cuqml" refuses the fast measurement."""
+    if solver == "cuqml":
+        check_fast_measure(fast_measure)
     if solver == "te" and (fast_measure or preact_trainable or preact_init):
         raise ValueError(
             "solver='te' needs fast_measure=False, preact_trainable=False and "
@@ -127,6 +149,18 @@ def _checked_switch_c_dtype(solver, ansatz, kept, c_dtype, reps, preact_trainabl
             f"{error} set_solver keeps the c_dtype unless one is passed: "
             "set_solver(solver, c_dtype=...)."
         ) from None
+
+
+def _check_added_reps(ansatz, preact_trainable: bool) -> None:
+    """Raise ``ValueError`` for a multi-qubit ansatz of a named solver that
+    cannot be given more reps and keep its activation."""
+    if ansatz in MULTI_QUBIT_ANSATZES and ansatz != "ising" and not preact_trainable:
+        raise ValueError(
+            f"Cannot add reps to the {ansatz} ansatz with frozen preacts and "
+            "keep the activation: the added reps would need a preact weight "
+            "of 0, which frozen preacts never leave. Build the model with "
+            "preact_trainable=True"
+        )
 
 
 def _fused_epilogue_default(solver) -> bool:
@@ -184,6 +218,9 @@ class QKANLayer(nn.Module):
             Output dimension
         reps : int
             Repetitions of quantum layers
+        n_qubits : int
+            Qubits of each activation's circuit, default: 1. More than one
+            needs a multi-qubit ansatz of ``solver="cuqml"``
         group : int
             Group of neurons
         device :
@@ -192,7 +229,12 @@ class QKANLayer(nn.Module):
             Solver to use, currently supports "qml", "exact", "flash", "cutn", "mlx" or custom callable.
             "te" computes the layer as one Fourier-feature GEMM, NVFP4 inside
             Transformer Engine's autocast; it needs ``fast_measure=False`` and
-            fixed preact weights (see ``qkan.solver.te``)
+            fixed preact weights (see ``qkan.solver.te``).
+            "cuqml" runs the layer as one batched CuQML call on CUDA, also for
+            the multi-qubit ansatzes "hea", "hea_exp", "strongly_entangling",
+            "real_amplitudes" and "ising"; it needs ``fast_measure=False`` and
+            the CUDA-Q target ``cuqml``, and its default ``c_dtype`` is
+            ``torch.complex64`` for every ansatz (see ``qkan.solver.cuqml``)
         ansatz : Union[str, Callable]
             Ansatz to use, "pz_encoding", "px_encoding", "rpz_encoding" or custom
         qml_device : str
@@ -229,7 +271,7 @@ class QKANLayer(nn.Module):
             - ``torch.bfloat16``: mixed-precision bf16 I/O, f32 compute, bf16 state checkpoints
             - ``torch.float8_e4m3fn``: bf16 I/O, f32 compute, fp8 prescaled state checkpoints
 
-            Default ``None`` resolves to ``torch.bfloat16`` for ``"real"``, ``torch.complex64`` otherwise.
+            Default ``None`` resolves to ``torch.bfloat16`` for ``"real"`` (``torch.complex64`` with ``solver="cuqml"``), ``torch.complex64`` otherwise.
             An ansatz the solver has no kernel for, or a ``c_dtype`` it has no
             path for, raises ``ValueError`` when the layer is built. For
             ``solver="exact"`` and ``"cutn"`` on a complex-amplitude ansatz,
@@ -245,6 +287,8 @@ class QKANLayer(nn.Module):
         _x0 : Optional[torch.Tensor]
             Leave for ResQKANLayer
     """
+
+    n_qubits: int = 1  # a layer pickled before n_qubits existed has none
 
     def __init__(
         self,
@@ -266,6 +310,7 @@ class QKANLayer(nn.Module):
                 "mlx",
                 "qiskit",
                 "cudaq",
+                "cuqml",
                 "te",
             ],
             Callable,
@@ -288,8 +333,10 @@ class QKANLayer(nn.Module):
         p_dim: Literal[2, 4] = 4,
         checkpoint_reps: bool = False,
         theta_init: Literal["small_gaussian", "xavier"] = "xavier",
+        n_qubits: int = 1,
     ):
         super(QKANLayer, self).__init__()
+        check_n_qubits(solver, ansatz, n_qubits)
         if p_dim not in (2, 4):
             raise ValueError(f"p_dim must be 2 or 4, got {p_dim}")
         self._c_dtype_request = c_dtype  # as given: set_solver resolves it again
@@ -323,6 +370,7 @@ class QKANLayer(nn.Module):
         self.in_dim = in_dim
         self.out_dim = out_dim
         self.reps = reps
+        self.n_qubits = int(n_qubits)
         self.group = group
         self.device = device
         self.solver: Union[
@@ -338,6 +386,7 @@ class QKANLayer(nn.Module):
                 "mlx",
                 "qiskit",
                 "cudaq",
+                "cuqml",
                 "te",
             ],
             Callable,
@@ -408,6 +457,9 @@ class QKANLayer(nn.Module):
                 self._theta_natural_shape = (*group, reps + 1, 1)
             elif self.ansatz == "real":
                 self._theta_natural_shape = (*group, reps, 1)
+            elif self.ansatz in MULTI_QUBIT_ANSATZES:
+                width = theta_width(self.ansatz, self.n_qubits)
+                self._theta_natural_shape = (*group, reps + 1, width)
             else:
                 raise NotImplementedError()
             self._theta_collapsible = True
@@ -878,7 +930,9 @@ class QKANLayer(nn.Module):
                 not carried over.
 
         Raises, leaving the layer as it was: ``ValueError`` if the solver has
-        no kernel for the layer's ansatz, depth or ``c_dtype``, if ``"te"``
+        no kernel for the layer's ansatz, depth or ``c_dtype``, if no
+        ``c_dtype`` was ever asked for and its default differs between the
+        two solvers (``"real"`` onto or off ``"cuqml"``), if ``"te"``
         is asked of a layer with ``fast_measure=True``,
         ``preact_trainable=True``, ``preact_init=True`` or preact weights
         other than 1, or if one of the old and the new solver is a callable
@@ -910,7 +964,15 @@ class QKANLayer(nn.Module):
             solver, self.fast_measure, self.preact_trainable, self.preact_init
         )
         self._check_te_preacts(self.preacts_weight, solver)
-        return (kept if c_dtype is None else c_dtype), stored
+        request = kept if c_dtype is None else c_dtype
+        old, new = (_default_c_dtype(s, self.ansatz) for s in (self.solver, solver))
+        if request is None and old != new:
+            raise ValueError(
+                f"the default c_dtype of ansatz {self.ansatz!r} is {new} on "
+                f"solver={solver!r} and {old} on solver={self.solver!r}: say "
+                "which one to run with set_solver(solver, c_dtype=...)."
+            )
+        return request, stored
 
     def _switch(self, solver, request, stored, base_activation, solver_kwargs):
         if not getattr(self, "_fused_epilogue_set", False):
@@ -976,6 +1038,7 @@ class QKANLayer(nn.Module):
                 out_dim=self.out_dim,
                 dtype=self.c_dtype,
                 checkpoint_reps=self.checkpoint_reps,
+                n_qubits=self.n_qubits,
                 **self.solver_kwargs,
             )
             # The fused kernels write float32 or bf16 postacts whatever c_dtype
@@ -1237,6 +1300,7 @@ class QKANLayer(nn.Module):
                 fast_measure=self.fast_measure,
                 out_dim=self.out_dim,
                 dtype=self.c_dtype,
+                n_qubits=self.n_qubits,
                 **self.solver_kwargs,
             ).to(self.p_dtype)
         else:
@@ -1280,6 +1344,7 @@ class QKANLayer(nn.Module):
             fast_measure=self.fast_measure,
             seed=self.seed,
             p_dim=self.p_dim,
+            n_qubits=self.n_qubits,
         )
         if self.is_batchnorm:
             # per-input statistics and affine terms; the batch count is a scalar
@@ -1364,6 +1429,9 @@ class QKAN(nn.Module):
             Whether to use batch normalization
         reps : int
             Repetitions of quantum layers
+        n_qubits : int
+            Qubits of each activation's circuit, default: 1. More than one
+            needs a multi-qubit ansatz of ``solver="cuqml"``
         norm_out : int
             Normalize output
         postact_weight_trainable : bool
@@ -1384,6 +1452,8 @@ class QKAN(nn.Module):
         seed : int
             Random seed
     """
+
+    n_qubits: int = 1  # a model pickled before n_qubits existed has none
 
     def __init__(
         self,
@@ -1407,6 +1477,7 @@ class QKAN(nn.Module):
                 "mlx",
                 "qiskit",
                 "cudaq",
+                "cuqml",
                 "te",
             ],
             Callable,
@@ -1430,6 +1501,7 @@ class QKAN(nn.Module):
         p_dim: Literal[2, 4] = 4,
         checkpoint_reps: bool = False,
         theta_init: Literal["small_gaussian", "xavier"] = "xavier",
+        n_qubits: int = 1,
     ):
         """
         Initialize QKAN model
@@ -1483,7 +1555,7 @@ class QKAN(nn.Module):
                 - ``torch.bfloat16``: mixed-precision bf16 I/O, f32 compute, bf16 state checkpoints
                 - ``torch.float8_e4m3fn``: bf16 I/O, f32 compute, fp8 prescaled state checkpoints
 
-                Default ``None`` resolves to ``torch.bfloat16`` for ``"real"``, ``torch.complex64`` otherwise.
+                Default ``None`` resolves to ``torch.bfloat16`` for ``"real"`` (``torch.complex64`` with ``solver="cuqml"``), ``torch.complex64`` otherwise.
                 An ansatz the solver has no kernel for, or a ``c_dtype`` it has no
                 path for, raises ``ValueError`` when the model is built. For
                 ``solver="exact"`` and ``"cutn"`` on a complex-amplitude ansatz,
@@ -1492,8 +1564,13 @@ class QKAN(nn.Module):
                 with ``torch.complex128`` and ``p_dtype=torch.float64``.
             seed : Any
                 Random seed, default: None
+            n_qubits : int
+                Qubits of each activation's circuit, default: 1. More than one
+                needs a multi-qubit ansatz of ``solver="cuqml"``: "hea",
+                "hea_exp", "strongly_entangling", "real_amplitudes" or "ising"
         """
         super(QKAN, self).__init__()
+        check_n_qubits(solver, ansatz, n_qubits)
         _checked_c_dtype(solver, ansatz, c_dtype, reps, preact_trainable)
         _check_te_options(solver, fast_measure, preact_trainable, preact_init)
 
@@ -1505,6 +1582,7 @@ class QKAN(nn.Module):
         self.depth = len(width) - (2 if is_map else 1)
         self.width = width
         self.reps = reps
+        self.n_qubits = int(n_qubits)
         self.group = group
         self.device = device
         self.solver: Union[
@@ -1520,6 +1598,7 @@ class QKAN(nn.Module):
                 "mlx",
                 "qiskit",
                 "cudaq",
+                "cuqml",
                 "te",
             ],
             Callable,
@@ -1576,6 +1655,7 @@ class QKAN(nn.Module):
                     p_dim=p_dim,
                     checkpoint_reps=checkpoint_reps,
                     theta_init=theta_init,
+                    n_qubits=n_qubits,
                 )
             )
 
@@ -1768,16 +1848,21 @@ class QKAN(nn.Module):
         Used for layer extension to refine the model.
 
         This model must have at least as many reps as ``another_model`` and
-        be built with the same options otherwise: only the widths, the reps
-        and ``is_batchnorm`` are checked, and for ``solver="te"`` that the
-        preact weights of ``another_model`` are 1. It is left in its own train
-        or eval mode. The added reps start as the identity, so that every edge
-        keeps its activation:
+        be built with the same options otherwise: only the widths, the reps,
+        ``n_qubits``, the name of a multi-qubit ansatz and ``is_batchnorm`` are
+        checked, and for ``solver="te"`` that the preact weights of
+        ``another_model`` are 1. It is left in its own train or eval mode. The
+        added reps start as the identity, so that every edge keeps its
+        activation:
 
         - ``"pz_encoding"``, ``"rpz_encoding"``, ``"mix"``: kept. The reps of
           ``another_model`` become the first reps.
-        - ``"px_encoding"``: kept. The reps of ``another_model`` become the
-          last reps.
+        - ``"px_encoding"``, ``"ising"``: kept. The reps of ``another_model``
+          become the last reps.
+        - ``"hea"``, ``"hea_exp"``, ``"strongly_entangling"``,
+          ``"real_amplitudes"``: kept with ``preact_trainable=True``, the reps
+          of ``another_model`` last. Adding reps to frozen preacts raises
+          ``ValueError``: the added reps would need a preact weight of 0.
         - ``"real"``: kept with ``preact_trainable=True``. With frozen
           preacts each added rep applies ``Ry(x)``, which raises the
           frequency of the activation: no initialization can keep it, and
@@ -1812,6 +1897,24 @@ class QKAN(nn.Module):
                     f"has is_batchnorm={src_layer.is_batchnorm}. Build both "
                     "models with the same is_batchnorm"
                 )
+            if layer.n_qubits != src_layer.n_qubits:
+                raise ValueError(
+                    f"Cannot initialize from another model: layer {l} has "
+                    f"n_qubits={layer.n_qubits} and the other model's has "
+                    f"n_qubits={src_layer.n_qubits}. Build both models with "
+                    "the same n_qubits"
+                )
+            if layer.ansatz != src_layer.ansatz and (
+                layer.ansatz in MULTI_QUBIT_ANSATZES
+                or src_layer.ansatz in MULTI_QUBIT_ANSATZES
+            ):
+                raise ValueError(
+                    f"Cannot initialize from another model: layer {l} has "
+                    f"ansatz {layer.ansatz!r} and the other model's has "
+                    f"{src_layer.ansatz!r}. Build both models with the same ansatz"
+                )
+            if layer._theta_collapsible and layer.reps > src_layer.reps:
+                _check_added_reps(layer.ansatz, layer.preact_trainable)
             if (
                 layer._theta_collapsible
                 and layer.reps > src_layer.reps
@@ -1843,9 +1946,11 @@ class QKAN(nn.Module):
                 dst_t = layer._theta_natural().data
                 dst_pw = layer._preacts_w_natural().data
                 # The reps of the source are the first reps of the target,
-                # except for px, where they are the last.
+                # except for px and the multi-qubit ansatzes, where they are
+                # the last.
                 first = 0
-                if layer._theta_collapsible and layer.ansatz in ("px_encoding", "px"):
+                last = ("px_encoding", "px", *MULTI_QUBIT_ANSATZES)
+                if layer._theta_collapsible and layer.ansatz in last:
                     first = layer.reps - reps
                 dst_pw[..., first : first + reps].copy_(
                     src_layer._preacts_w_natural().data
@@ -1877,10 +1982,13 @@ class QKAN(nn.Module):
                         # gate Ry(w x + b) the identity too.
                         dst_t[..., reps:, :] = -math.pi
                         dst_pw[..., reps:] = 0
-                    elif first:
+                    elif first and layer.ansatz != "ising":
                         # px: with theta 0 the added reps are Rx gates on |+>,
                         # an eigenstate of Rx. A zero weight keeps their
                         # acos(w x + b) inside its domain.
+                        # Multi-qubit: with theta 0 and weight 0 the added reps
+                        # are CNOTs on |+..+>, which they leave as it is. ising
+                        # has Rx data gates there, with |+..+> an eigenstate.
                         dst_pw[..., :first] = 0
                 # (O, I) params: copy via 2D view to bridge p_dim differences.
                 layer._as_oi(layer.postact_weights).data.copy_(
@@ -1932,7 +2040,8 @@ class QKAN(nn.Module):
         parameters and is in the same train or eval mode. With a built-in
         ansatz it computes the same function: every edge keeps its activation.
         No initialization can do that for ``"real"`` with frozen preacts,
-        which raises ``ValueError``, see :meth:`initialize_from_another_model`.
+        which raises ``ValueError`` as four multi-qubit ansatzes do, see
+        :meth:`initialize_from_another_model`.
         The new model is checked like any other when it is built: a depth its
         solver has no kernel for (``"cutn"`` beyond 11 reps, 12 for ``"real"``)
         raises ``ValueError`` and leaves this model as it is.
@@ -1951,6 +2060,8 @@ class QKAN(nn.Module):
             "New repetitions must be greater than current repetitions"
         )
         self._check_layers_follow()
+        if not callable(self.solver):  # before the new model is built and seeded
+            _check_added_reps(self.ansatz, self.preact_trainable)
         new_model = QKAN(
             width=self.width,
             reps=new_reps,
@@ -1979,6 +2090,7 @@ class QKAN(nn.Module):
             p_dim=self.p_dim,
             checkpoint_reps=self.checkpoint_reps,
             theta_init=self.theta_init,
+            n_qubits=self.n_qubits,
         )
         new_model.input_id = self.input_id
         new_model.initialize_from_another_model(self)
@@ -2821,6 +2933,7 @@ class QKAN(nn.Module):
             c_dtype=self.c_dtype,
             seed=self.seed,
             p_dim=self.p_dim,
+            n_qubits=self.n_qubits,
         )
         model2.load_state_dict(self.state_dict())
         for i, layer in enumerate(model2.layers):
@@ -2936,6 +3049,7 @@ class QKAN(nn.Module):
             c_dtype=self.c_dtype,
             seed=self.seed,
             p_dim=self.p_dim,
+            n_qubits=self.n_qubits,
         )
         model2.load_state_dict(self.state_dict())
 
