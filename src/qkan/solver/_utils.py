@@ -77,3 +77,38 @@ def _cast_grads_to_dtype(grad_x, grad_theta, grad_pw, grad_pb, dtype):
     if grad_pb is not None:
         grad_pb = grad_pb.to(dtype)
     return grad_x, grad_theta, grad_pw, grad_pb
+
+
+class _NoSecondDerivatives(torch.autograd.Function):
+    """Passes gradients through; differentiating them raises ``message``."""
+
+    @staticmethod
+    def forward(ctx, message, n_grads, *tensors):  # type: ignore[override]
+        ctx.message = message
+        # Copies: an input returned as it is comes back as a view, which torch
+        # refuses to modify or detach in place.
+        return tuple(t.clone() for t in tensors[:n_grads])
+
+    @staticmethod
+    def backward(ctx, *grads):  # type: ignore[override]
+        raise RuntimeError(ctx.message)
+
+
+def _first_order_only(grads: tuple, inputs: tuple, message: str) -> tuple:
+    """``grads`` of a backward that has no second derivatives.
+
+    Grad mode is on in a backward only under create_graph=True. The gradients
+    are then tied to ``inputs`` (the saved forward inputs and grad_output they
+    are functions of) through a node that raises ``message`` if a later
+    backward reaches it, instead of coming back as constants whose own
+    gradients would silently be zero. Uses that never differentiate them, such
+    as a penalty on another layer's gradient, keep working.
+    """
+    if not torch.is_grad_enabled():
+        return grads
+    present = [g for g in grads if g is not None]
+    linked = [t for t in inputs if t is not None and t.requires_grad]
+    if not present or not linked:
+        return grads
+    out = iter(_NoSecondDerivatives.apply(message, len(present), *present, *linked))
+    return tuple(None if g is None else next(out) for g in grads)

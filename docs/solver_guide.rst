@@ -101,6 +101,9 @@ Ansatz Choice
 Building a model with an ansatz the solver has no kernel for raises ``ValueError``: no other solver is run in its place.
 Use ``exact`` for ``px`` (which needs ``preact_trainable=True``), ``mix`` and custom ansatzes.
 
+A loss on a derivative of the model (``create_graph=True``, as in a PINN) needs second derivatives: ``exact`` has them, and ``te`` has them in the layer input outside ``te.autocast``.
+The kernels of ``flash``, ``cute`` and ``cutile``, their base activations and the fused epilogue have none, like ``flydsl``, ``mlx``, ``qiskit`` and ``cudaq``: the backward of a loss that needs them raises ``RuntimeError``.
+
 
 Mixed Precision
 ---------------

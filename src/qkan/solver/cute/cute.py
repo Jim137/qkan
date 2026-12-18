@@ -16,7 +16,7 @@
 import torch
 
 from .._base import QKANSolver, register
-from .._utils import _cast_grads_to_dtype, check_ansatz
+from .._utils import _cast_grads_to_dtype, _first_order_only, check_ansatz
 
 try:
     from .cute_ops import (
@@ -47,6 +47,13 @@ def _check_cute(ansatz, c_dtype: torch.dtype) -> None:
         "'pz_encoding', 'rpz_encoding' and 'real'",
     )
     _check_c_dtype(c_dtype)
+
+
+_NO_SECOND_DERIVATIVES = (
+    "the cute solver has no second derivatives, so its gradients cannot be "
+    "differentiated; use solver='exact' for higher-order gradients, or "
+    "solver='te' for a loss on a derivative in the layer input"
+)
 
 
 class _CuTeFunction(torch.autograd.Function):
@@ -156,11 +163,13 @@ class _CuTeFunction(torch.autograd.Function):
                 grad_x, grad_theta, grad_pw, grad_pb, x.dtype
             )
 
+        grads = _first_order_only(
+            (grad_x, grad_theta, grad_pw, grad_pb),
+            (x, theta, preacts_w, preacts_b, grad_output),
+            _NO_SECOND_DERIVATIVES,
+        )
         return (
-            grad_x,
-            grad_theta,
-            grad_pw,
-            grad_pb,
+            *grads,
             None,  # reps
             None,  # fast_measure
             None,  # preacts_trainable
