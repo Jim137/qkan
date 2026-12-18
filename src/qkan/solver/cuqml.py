@@ -49,6 +49,7 @@ double-precision ``c_dtype``.
 
 import importlib.util
 import linecache
+import math
 import numbers
 import threading
 
@@ -358,7 +359,10 @@ def cuqml_solver(
     batch, in_dim = x.shape
     out_dim: int = kwargs.get("out_dim", in_dim)
     real = torch.float64 if c_dtype in _FP64 else torch.float32
-    x, theta = x.to(real), theta.to(real)
+    # hea_exp encodes 3**q * a, which float32 holds to 3**q * |a| * 6e-8 rad:
+    # its angles are formed in float64.
+    wide = torch.float64 if name == "hea_exp" else real
+    x, theta = x.to(wide), theta.to(real)
     if theta.dim() != 4:
         theta = theta.unsqueeze(0)
     if theta.shape[1] != in_dim:
@@ -370,14 +374,18 @@ def cuqml_solver(
     # Inside torch.autocast the einsum of the angles would run in bfloat16.
     with torch.autocast("cuda", enabled=False):
         angles = encoding_angles(
-            x, preacts_weight.to(real), preacts_bias.to(real), config
+            x, preacts_weight.to(wide), preacts_bias.to(wide), config
         )
     x_cols = reps * n if name == "hea_exp" else reps
     if angles is None:
         angles, x_cols = x.reshape(batch, 1, in_dim, 1), 1
     elif name == "hea_exp":
-        scale = (3 ** torch.arange(n, device=x.device)).to(real)
+        scale = (3 ** torch.arange(n, device=x.device)).to(wide)
         angles = (angles.unsqueeze(-1) * scale).flatten(-2)
+        # fp32 states: the angle modulo 4 pi, the period of RZ. Not at fp64:
+        # there a float64 4 pi costs the remainder 1e-10 rad at 13 qubits.
+        if real != wide:
+            angles = torch.remainder(angles, 4 * math.pi).to(real)
     # One row per circuit: its encoding angles, then its theta in C order.
     shape = (batch, out_dim, in_dim, -1)
     block = torch.cat([angles.expand(shape), theta.flatten(-2).expand(shape)], dim=-1)

@@ -300,8 +300,9 @@ Precision:
   For double precision end to end also build with ``p_dtype=torch.float64`` and pass float64 inputs: with the default ``p_dtype`` the circuit runs at fp64 on float32 parameters and the model returns float32.
 - ``c_dtype=None`` means ``torch.complex64`` for every ansatz, ``real`` included.
   The other solvers run ``real`` in ``torch.bfloat16`` by default, so ``set_solver`` refuses to move a ``real`` model built without ``c_dtype`` onto or off ``cuqml``: pass ``c_dtype`` to say which precision to run.
-- Against a float64 reference, for ``n_qubits`` from 1 to 4 and ``reps`` 1 and 2, the values and gradients of the five ansatzes agree to about 1e-6 at fp32 (the gradients of ``hea_exp`` to 5e-5) and to 1e-13 at fp64.
-- ``hea_exp`` multiplies its angles by ``3**q``, so its fp32 error grows with ``n_qubits``, to about 4e-3 in the gradients at ``n_qubits=6``: use the fp64 target for larger circuits.
+- Against a float64 reference, for ``n_qubits`` from 1 to 4 and ``reps`` 1 and 2, the values and gradients of the five ansatzes agree to about 1e-6 at fp32 (the gradients of ``hea_exp`` to 1e-6 of their size) and to 1e-13 at fp64.
+- ``hea_exp`` multiplies its angles by ``3**q``, more than float32 holds: at fp32 the solver forms them in float64 and reduces them modulo ``4 * pi``, so the values agree with float64 to about 1e-6 and the gradients to 3e-6 of their size up to 22 qubits.
+- The gradients of ``hea_exp`` in ``x`` and the pre-activations grow with ``3**n_qubits``, and from about 15 qubits the activation varies faster in ``x`` than float32 inputs resolve.
 - Inside ``torch.autocast`` the circuit keeps the precision of ``c_dtype``: only the output of the layer is in the autocast dtype, as with the other solvers.
 
 What is refused, with nothing run in its place:

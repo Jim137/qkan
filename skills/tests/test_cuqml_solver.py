@@ -83,8 +83,8 @@ class Precision(NamedTuple):
 
 
 # Measured on the grid of test_values_and_gradients_match_the_dense_simulator:
-# fp64 1.2e-15 and 7.1e-14; fp32 4.0e-07 and 1.2e-06, and for hea_exp 2.3e-06
-# and 3.4e-03 against the bar of gradient_bar.
+# fp64 1.2e-15 and 7.1e-14; fp32 4.0e-07 and 1.2e-06, and for hea_exp 3.6e-07
+# and 1.9e-05.
 FP32 = Precision("fp32", torch.complex64, torch.float32, 1e-5, 1e-4, FP32_LINE)
 FP64 = Precision("fp64", torch.complex128, torch.float64, 1e-10, 1e-9, FP64_LINE)
 PRECISIONS = {"fp32": FP32, "fp64": FP64}
@@ -480,12 +480,11 @@ def all_close(got, want, atol, names=LEAVES):
 
 
 def gradient_bar(precision, ansatz, n):
-    """hea_exp encodes 3**q * a: float32 rounds that angle by 3**q * |a| *
-    6e-8, and the gradient in x carries 3**q once more. Exact arithmetic on
-    float32 angles is already 4e-06, 1.4e-05 and 3.8e-04 from the reference
-    on these inputs for n = 3, 4, 5, so the fp32 bar grows with 9**(n - 1)."""
+    """hea_exp encodes 3**q * a, so its gradients in x and the pre-activations
+    carry 3**q and fp32 returns them to a part of their size: 2.4e-02 off on
+    3.5e+04 at 13 qubits. The fp32 bar grows with 3**n from 6 qubits on."""
     if precision is FP32 and ansatz == "hea_exp":
-        return precision.gtol * max(1.0, 9.0 ** (n - 1) / 243.0)
+        return precision.gtol * max(1.0, 3.0 ** (n - 6))
     return precision.gtol
 
 
@@ -562,15 +561,33 @@ def test_values_and_gradients_match_the_dense_simulator(precision, ansatz, n, re
     got = torch.autograd.grad(weighted(out), leaves)
     want_grads = torch.autograd.grad(weighted(want), twins)
     all_close(got, want_grads, gradient_bar(precision, ansatz, n))
+    # theta carries no 3**q: its bar does not grow.
+    close(got[1], want_grads[1], precision.gtol, "theta")
 
 
 @pytest.mark.parametrize("ansatz", MULTI)
 def test_thirteen_qubits_match_the_dense_simulator(precision, ansatz):
-    """Above the grid, where CuQML applies float32 states in other kernels.
-    Not hea_exp at fp32: float32 rounds 3**12 * a by 0.1."""
-    if precision is FP32 and ansatz == "hea_exp":
-        pytest.skip("hea_exp at 13 qubits needs the fp64 target")
+    """Above the grid, where CuQML applies float32 states in other kernels,
+    and where float32 would round the hea_exp angle 3**12 * a by 0.1."""
     test_values_and_gradients_match_the_dense_simulator(precision, ansatz, 13, 2)
+
+
+def test_hea_exp_reduces_its_angles_before_the_circuit(fp32):
+    """3**q * (w * x + b) up to 1.6e10: float32 holds such an angle to 1e3
+    rad, and CuQML's fp32 backward returns no gradient of the circuit from
+    3.4e7 rad on (entries of 3.9e26 here). The solver hands CuQML the angle
+    modulo 4 pi."""
+    x, theta, w, b = inputs("hea_exp", 3, 1, FP32.real)
+    with torch.no_grad():
+        w *= 1e9
+    leaves = (x, theta, w, b)
+    out = solve("hea_exp", 3, 1, *leaves, FP32)
+    twins = doubles(leaves)
+    want = ref_edges("hea_exp", 3, 1, *twins)
+    close(out, want, FP32.atol)
+    (got,) = torch.autograd.grad(weighted(out), theta)
+    (want_grad,) = torch.autograd.grad(weighted(want), twins[1])
+    close(got, want_grad, FP32.gtol, "theta")
 
 
 # The next two tests compare the solver with PennyLane directly; the grid and
