@@ -57,6 +57,13 @@ Solver Overview
      - QPU / GPU
      - NVIDIA CUDA-Q. Supports AWS Braket QPUs, GPU simulators, and CPU simulators.
      - See `CUDA-Q installation <https://nvidia.github.io/cuda-quantum/>`_
+   * - ``cuqml``
+     - GPU
+     - CuQML batched state vectors on CUDA-Q with adjoint gradients, in single or double precision.
+       Runs ``pz``, ``rpz``, ``real`` and five multi-qubit ansatzes (``n_qubits``).
+       Needs ``fast_measure=False``.
+       See `Multi-qubit activations (CuQML)`_.
+     - ``pip install qkan[cuqml]`` on top of CUDA-Q, see below
 
 
 Switching Solvers
@@ -98,6 +105,7 @@ Ansatz Choice
 
 ``flash``, ``cute``, ``cutile``, ``flydsl`` and ``cutn`` implement ``pz``, ``rpz`` and ``real``.
 ``mlx`` and ``te`` implement those and ``mix``, and ``qml`` implements ``pz`` with fixed pre-activations.
+``cuqml`` implements ``pz``, ``rpz``, ``real`` and five multi-qubit ansatzes, see `Multi-qubit activations (CuQML)`_.
 Building a model with an ansatz the solver has no kernel for raises ``ValueError``: no other solver is run in its place.
 Use ``exact`` for ``px`` (which needs ``preact_trainable=True``), ``mix`` and custom ansatzes.
 
@@ -220,6 +228,101 @@ Summing over the inputs inside the kernel is worth 1.5--2.1x of that training
 speed and 1.6--3.1x of the inference speed at the four largest shapes
 (compare with ``QKAN_FUSED_EPILOGUE=0``). On the two small models a step is
 mostly fixed launch latency and it makes no measurable difference.
+
+
+Multi-qubit activations (CuQML)
+-------------------------------
+
+The ``cuqml`` solver evaluates every edge activation of a layer as one row of one batched call of `CuQML <https://openaqc.github.io/CuQML/>`_, a GPU state-vector engine for CUDA-Q, and takes its gradients from CuQML's adjoint sweep.
+Besides ``pz``, ``rpz`` and ``real`` it runs five ansatzes on ``n_qubits`` qubits, which no other solver simulates:
+
+.. code-block:: python
+
+   from qkan import QKAN
+
+   import cudaq  # isort: skip (after qkan, see below)
+
+   cudaq.set_target("cuqml")
+   model = QKAN([2, 5, 1], reps=2, solver="cuqml", ansatz="hea", n_qubits=4, fast_measure=False, device="cuda")
+
+Install and target:
+
+- ``pip install qkan[cuqml]`` pulls CuQML only: install CUDA-Q, the CUDA 13 build of PyTorch and the compiler toolchain first, as `CuQML's install page <https://openaqc.github.io/CuQML/>`_ describes.
+  Then run ``python -c "import cuqml"`` once, which builds CuQML's CUDA-Q targets.
+  The solver was run with CuQML 0.1.0, CUDA-Q 0.16.0 (``cuda-quantum-cu13``, which needs Python 3.11 or newer) and PyTorch 2.12.0+cu130.
+- The CUDA-Q target is process-wide and the solver never changes it: select it once with ``cudaq.set_target("cuqml")``, or with ``cudaq.set_target("cuqml", option="fp64")`` for double precision, which the model asks for with ``c_dtype=torch.complex128``.
+  Under any other target, or at the other precision, a forward raises ``RuntimeError`` naming that line and leaves the target as it is.
+- ``cudaq.set_target("cuqml")`` needs no ``import cuqml``: the solver imports CuQML at its first call.
+- Import ``qkan`` before ``cudaq``: with the versions above, ``import cudaq`` followed by ``import qkan`` aborts the process, because Triton is then loaded after CUDA-Q.
+
+Every multi-qubit circuit starts with a Hadamard on each of the ``n = n_qubits`` qubits, applies ``V_0, E_0, V_1, E_1, ..., V_reps`` and measures ``(1/n) * sum_q Z_q``.
+``theta`` has shape ``(*group, reps + 1, p)``, and ``t = theta[..., l, :]`` holds the angles of ``V_l``.
+``a_l = w_l * x + b_l`` is the encoding angle of repetition ``l``: ``preacts_weight`` and ``preacts_bias`` keep their shape ``(*group, reps)``, are shared by the qubits, and are applied whether ``preact_trainable`` is set or not.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 46 24 12
+
+   * - Ansatz
+     - ``V_l``
+     - ``E_l``
+     - ``p``
+   * - ``hea``
+     - ``REVLIN`` if ``l >= 1``, then ``RZ(t[2q]) RY(t[2q+1])`` on each qubit ``q``
+     - ``RZ(a_l)`` on every qubit
+     - ``2n``
+   * - ``hea_exp``
+     - as ``hea``
+     - ``RZ(3**q * a_l)`` on qubit ``q``
+     - ``2n``
+   * - ``strongly_entangling``
+     - ``CNOT(q -> (q + r) mod n)`` for ``q = 0, ..., n-1`` if ``l >= 1`` and ``n >= 2``, with ``r = ((reps - l) mod (n - 1)) + 1``, then ``RZ(t[3q]) RY(t[3q+1]) RZ(t[3q+2])`` on each qubit ``q``
+     - ``RZ(a_l)`` on every qubit
+     - ``3n``
+   * - ``real_amplitudes``
+     - ``REVLIN`` if ``l >= 1``, then ``RY(t[q])`` on each qubit ``q``
+     - ``RY(a_l)`` on every qubit
+     - ``n``
+   * - ``ising``
+     - ``RZZ(t[e])`` on bond ``e`` of the ring, then ``RY(t[n_e + q])`` on each qubit ``q``
+     - ``RX(a_l)`` on every qubit
+     - ``n_e + n``
+
+``REVLIN`` is ``CNOT(q -> q + 1)`` for ``q = n-2, ..., 0``, in this order.
+The ring of ``ising`` has the ``n_e`` bonds ``(q, q + 1 mod n)``: none for one qubit, one for two, ``n`` from three qubits on.
+The ranges ``r`` of ``strongly_entangling`` are counted from the last block, so that ``refine()`` leaves the existing blocks as they are.
+With the default ``n_qubits=1`` the five ansatzes are single-qubit circuits without entangling gates, and ``hea`` and ``hea_exp`` are then ``pz``.
+At unit preact weights ``hea`` and ``real_amplitudes`` reach the frequency ``n * reps`` and ``hea_exp`` reaches ``reps * (3**n - 1) / 2`` (measured for ``n`` up to 4 and ``reps`` up to 2).
+
+Precision:
+
+- ``c_dtype=torch.complex64`` (or ``torch.float32``) runs on the fp32 target and ``torch.complex128`` (or ``torch.float64``) on the fp64 target; any other ``c_dtype`` raises ``ValueError`` when the model is built.
+  For double precision end to end also build with ``p_dtype=torch.float64`` and pass float64 inputs: with the default ``p_dtype`` the circuit runs at fp64 on float32 parameters and the model returns float32.
+- ``c_dtype=None`` means ``torch.complex64`` for every ansatz, ``real`` included.
+  The other solvers run ``real`` in ``torch.bfloat16`` by default, so ``set_solver`` refuses to move a ``real`` model built without ``c_dtype`` onto or off ``cuqml``: pass ``c_dtype`` to say which precision to run.
+- Against a float64 reference, for ``n_qubits`` from 1 to 4 and ``reps`` 1 and 2, the values and gradients of the five ansatzes agree to about 1e-6 at fp32 (the gradients of ``hea_exp`` to 5e-5) and to 1e-13 at fp64.
+- ``hea_exp`` multiplies its angles by ``3**q``, so its fp32 error grows with ``n_qubits``, to about 4e-3 in the gradients at ``n_qubits=6``: use the fp64 target for larger circuits.
+- Inside ``torch.autocast`` the circuit keeps the precision of ``c_dtype``: only the output of the layer is in the autocast dtype, as with the other solvers.
+
+What is refused, with nothing run in its place:
+
+- ``fast_measure=True``, which is the default: the solver measures <Z> on the circuit, so build the model with ``fast_measure=False`` (``ValueError`` at build and in ``set_solver``).
+- A model or an input that is not on CUDA: ``ValueError`` at the first call, and nothing is moved.
+- A multi-qubit ansatz with any other named solver, at build and in ``set_solver``: such a model has no CPU inference.
+- ``n_qubits`` other than 1 with a single-qubit ansatz or a callable, ``px``, ``mix`` and custom ansatzes (``ValueError``), and any ``solver_kwargs`` (``TypeError`` at the first call).
+  ``n_qubits`` is an argument of ``QKAN`` and ``QKANLayer``, not a solver option.
+- ``real`` with ``reps=0``, a circuit without an angle: ``ValueError`` at build and in ``set_solver``.
+- Second derivatives: CuQML raises ``RuntimeError`` when its gradient is differentiated again, and the remedies its message names are not options of this solver; use ``solver="exact"`` for ``pz``, ``rpz`` and ``real``.
+- ``refine()`` of ``hea``, ``hea_exp``, ``strongly_entangling`` and ``real_amplitudes`` with frozen pre-activations: build the model with ``preact_trainable=True``, and ``refine()`` keeps the function; ``ising`` keeps it either way.
+
+CUDA graph capture is not refused by name: what CuQML cannot capture fails with torch's own error.
+``make_graphed_inference`` and ``compile_inference`` capture a ``cuqml`` model and replay its eager forward, except for ``real`` and for ``ising`` with three or more qubits.
+Those two raise torch's ``RuntimeError`` about copying from CPU memory during the capture, and so does ``make_graphed_train_step`` with every ansatz; the model runs eagerly afterwards.
+
+``pz``, ``rpz`` and ``real`` models with ``fast_measure=False`` switch between ``cuqml`` and ``exact`` or ``flash`` with ``set_solver``, but single-qubit layers are faster on ``flash``.
+A training step keeps up to one state per gate, so memory per circuit grows with the number of gates times ``2**n_qubits``, and a layer call runs ``batch * out_dim * in_dim`` circuits: a training step of ``hea`` with ``reps=3`` at fp32 took about 9 kB per circuit at ``n_qubits=4`` and 250 kB at ``n_qubits=8``.
+The first backward at a new number of circuits is several times slower than the following ones, because CuQML then chooses its backward strategy.
+The first forward of a circuit is not thread-safe, because CuQML records a new kernel through one process-wide recorder: make it from one thread.
 
 
 Performance Tuning
