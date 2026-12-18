@@ -42,8 +42,6 @@ from typing import Any, Optional
 
 import torch
 
-from .solver._utils import _first_order_only
-
 try:
     import triton  # type: ignore
     import triton.language as tl  # type: ignore
@@ -52,6 +50,9 @@ try:
 except ImportError:  # pragma: no cover
     _TRITON_AVAILABLE = False
 
+# After Triton: qkan.solver imports CUDA-Q, and CUDA-Q 0.16 loaded before
+# Triton aborts the process.
+from .solver._utils import _first_order_only
 
 # --------------------------------------------------------------------------- #
 # Kernel
