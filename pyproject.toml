@@ -76,6 +76,13 @@ cudaq = [
     "cuda-quantum",
 ]
 
+# CuQML needs CUDA-Q and a compiler toolchain, which it does not pull in: see
+# its install page for the torch, CUDA-Q and compiler versions it is verified
+# with (CUDA-Q 0.16 for CUDA 13 at CuQML 0.1.0).
+cuqml = [
+    "cuqml>=0.1.0",
+]
+
 real-device = [
     "qkan[qiskit,cudaq]",
 ]
