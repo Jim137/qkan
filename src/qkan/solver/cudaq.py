@@ -238,6 +238,50 @@ def _build_cudaq_parallel_pz_folded_kernel(
     return kernel
 
 
+def _build_cudaq_parallel_pz_preact_folded_kernel(
+    n_qubits: int,
+    reps: int,
+    scale_factor: int,
+    layout: list[int],
+):
+    """Build a gate-folded parallel pz preact kernel for ZNE."""
+    n_folds = (scale_factor - 1) // 2
+    width = max(layout) + 1
+
+    @cudaq.kernel
+    def kernel(encoded_xs: list[float], all_thetas: list[float]):
+        qubits = cudaq.qvector(width)
+        params_per = 2 * (reps + 1)
+        for q_idx in range(n_qubits):
+            phys = layout[q_idx]
+            offset = q_idx * params_per
+            x_off = q_idx * reps
+            h(qubits[phys])
+            for l in range(reps):
+                rz(all_thetas[offset + 2 * l], qubits[phys])
+                ry(all_thetas[offset + 2 * l + 1], qubits[phys])
+                rz(encoded_xs[x_off + l], qubits[phys])
+            rz(all_thetas[offset + 2 * reps], qubits[phys])
+            ry(all_thetas[offset + 2 * reps + 1], qubits[phys])
+            for _f in range(n_folds):
+                ry(-all_thetas[offset + 2 * reps + 1], qubits[phys])
+                rz(-all_thetas[offset + 2 * reps], qubits[phys])
+                for l in range(reps - 1, -1, -1):
+                    rz(-encoded_xs[x_off + l], qubits[phys])
+                    ry(-all_thetas[offset + 2 * l + 1], qubits[phys])
+                    rz(-all_thetas[offset + 2 * l], qubits[phys])
+                h(qubits[phys])
+                h(qubits[phys])
+                for l in range(reps):
+                    rz(all_thetas[offset + 2 * l], qubits[phys])
+                    ry(all_thetas[offset + 2 * l + 1], qubits[phys])
+                    rz(encoded_xs[x_off + l], qubits[phys])
+                rz(all_thetas[offset + 2 * reps], qubits[phys])
+                ry(all_thetas[offset + 2 * reps + 1], qubits[phys])
+
+    return kernel
+
+
 def _build_cudaq_parallel_real_folded_kernel(
     n_qubits: int,
     reps: int,
@@ -273,6 +317,45 @@ def _build_cudaq_parallel_real_folded_kernel(
                     ry(all_thetas[offset + l], qubits[phys])
                     z(qubits[phys])
                     ry(x_vals[q_idx], qubits[phys])
+
+    return kernel
+
+
+def _build_cudaq_parallel_real_preact_folded_kernel(
+    n_qubits: int,
+    reps: int,
+    scale_factor: int,
+    layout: list[int],
+):
+    """Build a gate-folded parallel real preact kernel for ZNE."""
+    n_folds = (scale_factor - 1) // 2
+    width = max(layout) + 1
+
+    @cudaq.kernel
+    def kernel(encoded_xs: list[float], all_thetas: list[float]):
+        qubits = cudaq.qvector(width)
+        for q_idx in range(n_qubits):
+            phys = layout[q_idx]
+            offset = q_idx * reps
+            h(qubits[phys])
+            for l in range(reps):
+                x(qubits[phys])
+                ry(all_thetas[offset + l], qubits[phys])
+                z(qubits[phys])
+                ry(encoded_xs[offset + l], qubits[phys])
+            for _f in range(n_folds):
+                for l in range(reps - 1, -1, -1):
+                    ry(-encoded_xs[offset + l], qubits[phys])
+                    z(qubits[phys])
+                    ry(-all_thetas[offset + l], qubits[phys])
+                    x(qubits[phys])
+                h(qubits[phys])
+                h(qubits[phys])
+                for l in range(reps):
+                    x(qubits[phys])
+                    ry(all_thetas[offset + l], qubits[phys])
+                    z(qubits[phys])
+                    ry(encoded_xs[offset + l], qubits[phys])
 
     return kernel
 
@@ -477,6 +560,34 @@ def _build_cudaq_parallel_pz_kernel(
     return kernel
 
 
+def _build_cudaq_parallel_pz_preact_kernel(
+    n_qubits: int,
+    reps: int,
+    layout: list[int],
+):
+    """Build a CUDA-Q kernel that runs N independent pz circuits with trainable
+    preactivation in parallel."""
+    width = max(layout) + 1
+
+    @cudaq.kernel
+    def kernel(encoded_xs: list[float], all_thetas: list[float]):
+        qubits = cudaq.qvector(width)
+        params_per = 2 * (reps + 1)
+        for q_idx in range(n_qubits):
+            phys = layout[q_idx]
+            h(qubits[phys])
+            offset = q_idx * params_per
+            x_off = q_idx * reps
+            for l in range(reps):
+                rz(all_thetas[offset + 2 * l], qubits[phys])
+                ry(all_thetas[offset + 2 * l + 1], qubits[phys])
+                rz(encoded_xs[x_off + l], qubits[phys])
+            rz(all_thetas[offset + 2 * reps], qubits[phys])
+            ry(all_thetas[offset + 2 * reps + 1], qubits[phys])
+
+    return kernel
+
+
 def _build_cudaq_parallel_real_kernel(
     n_qubits: int,
     reps: int,
@@ -497,6 +608,31 @@ def _build_cudaq_parallel_real_kernel(
                 ry(all_thetas[offset + l], qubits[phys])
                 z(qubits[phys])
                 ry(x_vals[q_idx], qubits[phys])
+
+    return kernel
+
+
+def _build_cudaq_parallel_real_preact_kernel(
+    n_qubits: int,
+    reps: int,
+    layout: list[int],
+):
+    """Build a CUDA-Q kernel that runs N independent real circuits with
+    trainable preactivation in parallel."""
+    width = max(layout) + 1
+
+    @cudaq.kernel
+    def kernel(encoded_xs: list[float], all_thetas: list[float]):
+        qubits = cudaq.qvector(width)
+        for q_idx in range(n_qubits):
+            phys = layout[q_idx]
+            h(qubits[phys])
+            offset = q_idx * reps
+            for l in range(reps):
+                x(qubits[phys])
+                ry(all_thetas[offset + l], qubits[phys])
+                z(qubits[phys])
+                ry(encoded_xs[offset + l], qubits[phys])
 
     return kernel
 
@@ -584,6 +720,39 @@ def _cudaq_run_parallel(
     slot_layout = layout + [q for q in range(width) if q not in used]
     n_slots = width
 
+    # Per (ansatz, preacts_trainable): the kernel builders (plain, folded), the
+    # thetas of one circuit, and whether a circuit takes one encoding angle
+    # per rep (w * x + b) or x itself. rpz always takes w * x + b.
+    if ansatz in ("pz_encoding", "pz"):
+        theta_per = 2 * (reps + 1)
+        per_rep = preacts_trainable
+        if preacts_trainable:
+            build = _build_cudaq_parallel_pz_preact_kernel
+            build_folded = _build_cudaq_parallel_pz_preact_folded_kernel
+        else:
+            build = _build_cudaq_parallel_pz_kernel
+            build_folded = _build_cudaq_parallel_pz_folded_kernel
+    elif ansatz in ("rpz_encoding", "rpz"):
+        theta_per = reps + 1
+        per_rep = True
+        build = _build_cudaq_parallel_rpz_kernel
+        build_folded = _build_cudaq_parallel_rpz_folded_kernel
+    elif ansatz == "real":
+        theta_per = reps
+        per_rep = preacts_trainable
+        if preacts_trainable:
+            build = _build_cudaq_parallel_real_preact_kernel
+            build_folded = _build_cudaq_parallel_real_preact_folded_kernel
+        else:
+            build = _build_cudaq_parallel_real_kernel
+            build_folded = _build_cudaq_parallel_real_folded_kernel
+    else:
+        raise NotImplementedError(
+            f"solver='cudaq' has no kernel for ansatz '{ansatz}': it implements "
+            "'pz_encoding', 'rpz_encoding' and 'real'. Use solver='exact' for "
+            "this ansatz."
+        )
+
     # Build the kernel once per shape — construction recompiles MLIR, so
     # cache on the full shape key alongside the single-qubit kernels.
     cache_key = (
@@ -595,35 +764,13 @@ def _cudaq_run_parallel(
         tuple(slot_layout),
     )
     par_kernel = _CUDAQ_KERNEL_CACHE.get(cache_key)
-    if par_kernel is not None:
-        pass
-    elif ansatz in ("pz_encoding", "pz") and not preacts_trainable:
+    if par_kernel is None:
         par_kernel = (
-            _build_cudaq_parallel_pz_folded_kernel(
-                n_slots, reps, scale_factor, slot_layout
-            )
+            build_folded(n_slots, reps, scale_factor, slot_layout)
             if scale_factor > 1
-            else _build_cudaq_parallel_pz_kernel(n_slots, reps, slot_layout)
+            else build(n_slots, reps, slot_layout)
         )
-    elif ansatz == "real" and not preacts_trainable:
-        par_kernel = (
-            _build_cudaq_parallel_real_folded_kernel(
-                n_slots, reps, scale_factor, slot_layout
-            )
-            if scale_factor > 1
-            else _build_cudaq_parallel_real_kernel(n_slots, reps, slot_layout)
-        )
-    elif ansatz in ("rpz_encoding", "rpz") or preacts_trainable:
-        par_kernel = (
-            _build_cudaq_parallel_rpz_folded_kernel(
-                n_slots, reps, scale_factor, slot_layout
-            )
-            if scale_factor > 1
-            else _build_cudaq_parallel_rpz_kernel(n_slots, reps, slot_layout)
-        )
-    else:
-        raise NotImplementedError(f"Parallel not supported for ansatz '{ansatz}'")
-    _CUDAQ_KERNEL_CACHE[cache_key] = par_kernel
+        _CUDAQ_KERNEL_CACHE[cache_key] = par_kernel
 
     spin_sum = cudaq.spin.z(layout[0])
     for q_idx in range(1, n_qubits):
@@ -634,45 +781,19 @@ def _cudaq_run_parallel(
         chunk = all_args[start:end]
         chunk_size = end - start
 
-        # Flatten args and pad to n_qubits
-        if ansatz in ("pz_encoding", "pz") and not preacts_trainable:
-            x_vals = [a[0] for a in chunk]
-            all_thetas = []
-            for a in chunk:
-                all_thetas.extend(a[1])
-            if chunk_size < n_slots:
-                x_vals.extend([0.0] * (n_slots - chunk_size))
-                pad_thetas = [0.0] * (2 * (reps + 1))
-                for _ in range(n_slots - chunk_size):
-                    all_thetas.extend(pad_thetas)
-            args = (x_vals, all_thetas)
-
-        elif ansatz == "real" and not preacts_trainable:
-            x_vals = [a[0] for a in chunk]
-            all_thetas = []
-            for a in chunk:
-                all_thetas.extend(a[1])
-            if chunk_size < n_slots:
-                x_vals.extend([0.0] * (n_slots - chunk_size))
-                for _ in range(n_slots - chunk_size):
-                    all_thetas.extend([0.0] * reps)
-            args = (x_vals, all_thetas)
-
-        else:  # rpz or preacts_trainable
-            encoded_xs = []
-            all_thetas = []
-            for a in chunk:
-                enc, t = a
-                if isinstance(enc, list):
-                    encoded_xs.extend(enc)
-                else:
-                    encoded_xs.extend([enc] * reps)
-                all_thetas.extend(t)
-            if chunk_size < n_slots:
-                for _ in range(n_slots - chunk_size):
-                    encoded_xs.extend([0.0] * reps)
-                    all_thetas.extend([0.0] * (reps + 1))
-            args = (encoded_xs, all_thetas)
+        # Flatten args and pad to n_slots
+        x_vals = []
+        all_thetas = []
+        for enc, t in chunk:
+            if per_rep:
+                x_vals.extend(enc)
+            else:
+                x_vals.append(enc)
+            all_thetas.extend(t)
+        n_pad = n_slots - chunk_size
+        x_vals.extend([0.0] * (n_pad * (reps if per_rep else 1)))
+        all_thetas.extend([0.0] * (n_pad * theta_per))
+        args = (x_vals, all_thetas)
 
         if expectation_via_sample:
             # Some REST targets (quantum_machines) mis-handle multi-term
