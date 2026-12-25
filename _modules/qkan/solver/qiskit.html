@@ -104,6 +104,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._base</span><span class="w"> </span><span class="kn">import</span> <span class="n">QKANSolver</span><span class="p">,</span> <span class="n">register</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">check_ansatz</span>
 
 <span class="k">try</span><span class="p">:</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">qiskit</span><span class="w"> </span><span class="kn">import</span> <span class="n">QuantumCircuit</span>  <span class="c1"># type: ignore</span>
@@ -139,6 +140,7 @@
 
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._mitigation</span><span class="w"> </span><span class="kn">import</span> <span class="n">_apply_mitigation</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._param_shift</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParamShift</span><span class="p">,</span> <span class="n">encoding_angles</span>
 
 <span class="n">JobEventCallback</span> <span class="o">=</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]],</span> <span class="kc">None</span><span class="p">]</span>
 
@@ -404,84 +406,6 @@
 <span class="c1"># ---------------------------------------------------------------------------</span>
 <span class="c1"># Qiskit solver</span>
 <span class="c1"># ---------------------------------------------------------------------------</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">_QiskitParamShift</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Autograd function using parameter-shift rule for Qiskit circuits."""</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span><span class="p">):</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">save_for_backward</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">reps</span> <span class="o">=</span> <span class="n">reps</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">config</span> <span class="o">=</span> <span class="n">config</span>
-        <span class="k">return</span> <span class="n">_qiskit_evaluate</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">backward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">grad_output</span><span class="p">):</span>
-        <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span>
-        <span class="n">reps</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">reps</span>
-        <span class="n">config</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">config</span>
-        <span class="n">shift</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span> <span class="o">/</span> <span class="mi">2</span>
-
-        <span class="c1"># Gradient w.r.t. theta via parameter-shift rule</span>
-        <span class="n">grad_theta</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">theta</span><span class="p">)</span>
-        <span class="n">flat_theta</span> <span class="o">=</span> <span class="n">theta</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">flat_theta</span><span class="o">.</span><span class="n">numel</span><span class="p">()):</span>
-            <span class="n">theta_plus</span> <span class="o">=</span> <span class="n">flat_theta</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-            <span class="n">theta_plus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">+=</span> <span class="n">shift</span>
-            <span class="n">theta_minus</span> <span class="o">=</span> <span class="n">flat_theta</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-            <span class="n">theta_minus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">-=</span> <span class="n">shift</span>
-
-            <span class="n">f_plus</span> <span class="o">=</span> <span class="n">_qiskit_evaluate</span><span class="p">(</span>
-                <span class="n">x</span><span class="p">,</span> <span class="n">theta_plus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-            <span class="p">)</span>
-            <span class="n">f_minus</span> <span class="o">=</span> <span class="n">_qiskit_evaluate</span><span class="p">(</span>
-                <span class="n">x</span><span class="p">,</span> <span class="n">theta_minus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-            <span class="p">)</span>
-            <span class="n">grad_k</span> <span class="o">=</span> <span class="p">(</span><span class="n">f_plus</span> <span class="o">-</span> <span class="n">f_minus</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">shift</span><span class="p">))</span>
-            <span class="n">grad_theta</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="n">k</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">grad_output</span> <span class="o">*</span> <span class="n">grad_k</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-
-        <span class="c1"># Gradient w.r.t. preacts_weight</span>
-        <span class="n">grad_pw</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">preacts_w</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
-            <span class="n">grad_pw</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">preacts_w</span><span class="p">)</span>
-            <span class="n">flat_pw</span> <span class="o">=</span> <span class="n">preacts_w</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">flat_pw</span><span class="o">.</span><span class="n">numel</span><span class="p">()):</span>
-                <span class="n">pw_plus</span> <span class="o">=</span> <span class="n">flat_pw</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-                <span class="n">pw_plus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">+=</span> <span class="n">shift</span>
-                <span class="n">pw_minus</span> <span class="o">=</span> <span class="n">flat_pw</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-                <span class="n">pw_minus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">-=</span> <span class="n">shift</span>
-                <span class="n">f_plus</span> <span class="o">=</span> <span class="n">_qiskit_evaluate</span><span class="p">(</span>
-                    <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">pw_plus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">preacts_w</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-                <span class="p">)</span>
-                <span class="n">f_minus</span> <span class="o">=</span> <span class="n">_qiskit_evaluate</span><span class="p">(</span>
-                    <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">pw_minus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">preacts_w</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-                <span class="p">)</span>
-                <span class="n">grad_pw</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="n">k</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">grad_output</span> <span class="o">*</span> <span class="p">(</span><span class="n">f_plus</span> <span class="o">-</span> <span class="n">f_minus</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">shift</span><span class="p">))</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-
-        <span class="c1"># Gradient w.r.t. preacts_bias</span>
-        <span class="n">grad_pb</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">preacts_b</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
-            <span class="n">grad_pb</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">preacts_b</span><span class="p">)</span>
-            <span class="n">flat_pb</span> <span class="o">=</span> <span class="n">preacts_b</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">flat_pb</span><span class="o">.</span><span class="n">numel</span><span class="p">()):</span>
-                <span class="n">pb_plus</span> <span class="o">=</span> <span class="n">flat_pb</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-                <span class="n">pb_plus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">+=</span> <span class="n">shift</span>
-                <span class="n">pb_minus</span> <span class="o">=</span> <span class="n">flat_pb</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-                <span class="n">pb_minus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">-=</span> <span class="n">shift</span>
-                <span class="n">f_plus</span> <span class="o">=</span> <span class="n">_qiskit_evaluate</span><span class="p">(</span>
-                    <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">pb_plus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">preacts_b</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-                <span class="p">)</span>
-                <span class="n">f_minus</span> <span class="o">=</span> <span class="n">_qiskit_evaluate</span><span class="p">(</span>
-                    <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">pb_minus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">preacts_b</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-                <span class="p">)</span>
-                <span class="n">grad_pb</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="n">k</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">grad_output</span> <span class="o">*</span> <span class="p">(</span><span class="n">f_plus</span> <span class="o">-</span> <span class="n">f_minus</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">shift</span><span class="p">))</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-
-        <span class="k">return</span> <span class="kc">None</span><span class="p">,</span> <span class="n">grad_theta</span><span class="p">,</span> <span class="n">grad_pw</span><span class="p">,</span> <span class="n">grad_pb</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_probe_max_pubs</span><span class="p">(</span>
@@ -986,7 +910,6 @@
 <span class="sd">    """</span>
     <span class="n">batch</span><span class="p">,</span> <span class="n">in_dim</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">shape</span>
     <span class="n">ansatz</span> <span class="o">=</span> <span class="n">config</span><span class="p">[</span><span class="s2">"ansatz"</span><span class="p">]</span>
-    <span class="n">preacts_trainable</span> <span class="o">=</span> <span class="n">config</span><span class="p">[</span><span class="s2">"preacts_trainable"</span><span class="p">]</span>
     <span class="n">out_dim</span> <span class="o">=</span> <span class="n">config</span><span class="p">[</span><span class="s2">"out_dim"</span><span class="p">]</span>
     <span class="n">backend</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"backend"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
     <span class="n">estimator</span> <span class="o">=</span> <span class="n">config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"estimator"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
@@ -1003,20 +926,7 @@
         <span class="n">repeat_in</span> <span class="o">=</span> <span class="n">in_dim</span> <span class="o">//</span> <span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span>
         <span class="n">theta</span> <span class="o">=</span> <span class="n">theta</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">repeat_out</span><span class="p">,</span> <span class="n">repeat_in</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[:,</span> <span class="p">:</span><span class="n">in_dim</span><span class="p">,</span> <span class="p">:,</span> <span class="p">:]</span>
 
-    <span class="n">_needs_encoded_x</span> <span class="o">=</span> <span class="n">preacts_trainable</span> <span class="ow">or</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">)</span>
-    <span class="n">encoded_x</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="k">if</span> <span class="n">_needs_encoded_x</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">preacts_weight</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
-            <span class="n">preacts_weight</span> <span class="o">=</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-            <span class="n">preacts_bias</span> <span class="o">=</span> <span class="n">preacts_bias</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">in_dim</span><span class="p">:</span>
-            <span class="n">repeat_out</span> <span class="o">=</span> <span class="n">out_dim</span>
-            <span class="n">repeat_in</span> <span class="o">=</span> <span class="n">in_dim</span> <span class="o">//</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span>
-            <span class="n">preacts_weight</span> <span class="o">=</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">repeat_out</span><span class="p">,</span> <span class="n">repeat_in</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span>
-                <span class="p">:,</span> <span class="p">:</span><span class="n">in_dim</span><span class="p">,</span> <span class="p">:</span>
-            <span class="p">]</span>
-            <span class="n">preacts_bias</span> <span class="o">=</span> <span class="n">preacts_bias</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">repeat_out</span><span class="p">,</span> <span class="n">repeat_in</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[:,</span> <span class="p">:</span><span class="n">in_dim</span><span class="p">,</span> <span class="p">:]</span>
-        <span class="n">encoded_x</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">einsum</span><span class="p">(</span><span class="s2">"oir,bi-&gt;boir"</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">preacts_bias</span><span class="p">)</span>
+    <span class="n">encoded_x</span> <span class="o">=</span> <span class="n">encoding_angles</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
 
     <span class="c1"># Move to CPU for circuit parameter extraction</span>
     <span class="n">x_np</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
@@ -1343,18 +1253,9 @@
         <span class="s2">"mitigation"</span><span class="p">:</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"mitigation"</span><span class="p">,</span> <span class="p">{}),</span>
     <span class="p">}</span>
 
-    <span class="n">needs_grad</span> <span class="o">=</span> <span class="n">theta</span><span class="o">.</span><span class="n">requires_grad</span> <span class="ow">or</span> <span class="n">x</span><span class="o">.</span><span class="n">requires_grad</span>
-    <span class="k">if</span> <span class="n">preacts_trainable</span><span class="p">:</span>
-        <span class="n">needs_grad</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">needs_grad</span> <span class="ow">or</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">requires_grad</span> <span class="ow">or</span> <span class="n">preacts_bias</span><span class="o">.</span><span class="n">requires_grad</span>
-        <span class="p">)</span>
-
-    <span class="k">if</span> <span class="n">needs_grad</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_QiskitParamShift</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span>
-            <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_qiskit_evaluate</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">ParamShift</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span>
+        <span class="n">_qiskit_evaluate</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
+    <span class="p">)</span></div>
 
 
 
@@ -1362,6 +1263,14 @@
 <span class="w">    </span><span class="sd">"""Qiskit Runtime solver (registered as ``"qiskit"``)."""</span>
 
     <span class="n">name</span> <span class="o">=</span> <span class="s2">"qiskit"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">check_ansatz</span><span class="p">(</span>
+            <span class="s2">"qiskit"</span><span class="p">,</span>
+            <span class="n">ansatz</span><span class="p">,</span>
+            <span class="p">(</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">,</span> <span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">,</span> <span class="s2">"real"</span><span class="p">),</span>
+            <span class="s2">"'pz_encoding', 'rpz_encoding' and 'real'"</span><span class="p">,</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>

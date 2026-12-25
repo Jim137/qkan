@@ -81,6 +81,7 @@ The result is the model you would get by building it with the new solver and loa
 
 A refusal leaves the model as it was: ``ValueError`` for an ansatz, depth or ``c_dtype`` the new solver cannot take, ``ImportError`` for an activation kernel that is not installed.
 ``te`` also refuses a model with ``fast_measure=True``, ``preact_trainable=True``, ``preact_init=True`` or preact weights other than 1, as it does when such a model is built or loaded.
+``qml``, ``qiskit`` and ``cudaq`` refuse a model with ``fast_measure=True``, as they do when such a model is built.
 Assigning ``model.solver`` or ``layer.solver`` directly raises ``AttributeError``.
 A named solver and a custom callable cannot be exchanged for one another unless the ansatz is a callable too, because a callable solver reads ``theta`` in the layout of ``theta_size``.
 Switch the layers of a ``QKAN`` through the model: ``refine()`` and pruning rebuild from the model's own solver, and refuse once a layer was switched on its own.
@@ -96,7 +97,7 @@ Ansatz Choice
 
 **Recommendation**: Start with ``pz``. Only switch to ``real`` if you validate it on your task.
 
-``flash``, ``cute``, ``cutile``, ``flydsl`` and ``cutn`` implement ``pz``, ``rpz`` and ``real``.
+``flash``, ``cute``, ``cutile``, ``flydsl``, ``cutn``, ``qiskit`` and ``cudaq`` implement ``pz``, ``rpz`` and ``real``.
 ``mlx`` and ``te`` implement those and ``mix``, and ``qml`` implements ``pz`` with fixed pre-activations.
 Building a model with an ansatz the solver has no kernel for raises ``ValueError``: no other solver is run in its place.
 Use ``exact`` for ``px`` (which needs ``preact_trainable=True``), ``mix`` and custom ansatzes.
@@ -121,6 +122,8 @@ Performance (from `#12 <https://github.com/Jim137/qkan/issues/12>`_):
 - All ansatzes (``pz``, ``rpz``, ``real``) are supported.
 - ``flash``, ``cute``, ``cutile``, ``flydsl`` and ``mlx`` compute in float32: a double-precision ``c_dtype`` (``torch.complex128`` / ``torch.float64``) raises ``ValueError`` when the model is built.
   For double precision use ``solver="exact"`` with ``c_dtype=torch.complex128`` and ``p_dtype=torch.float64``.
+- ``te`` computes in ``p_dtype`` and does not use ``c_dtype``: a ``c_dtype`` of another precision raises ``ValueError`` when the model is built.
+  Leave ``c_dtype`` unset and choose the precision with ``p_dtype``.
 - With ``exact`` and ``cutn`` on ``pz``, ``rpz``, ``px`` and ``mix``, whose amplitudes are complex, ``c_dtype=torch.float32`` / ``torch.float64`` mean ``torch.complex64`` / ``torch.complex128``.
 
 .. note::
@@ -487,6 +490,7 @@ qkan supports it directly:
 Key parameters:
 
 - ``fast_measure=False``: Required for real devices. Uses ``|alpha|^2 - |beta|^2`` (Born rule) instead of the quantum-inspired ``|alpha| - |beta|`` shortcut.
+  ``qiskit``, ``cudaq`` and ``qml`` raise ``ValueError`` for the default ``fast_measure=True``.
 - ``parallel_qubits``: Packs N independent single-qubit circuits onto N qubits of one multi-qubit job, reducing QPU submissions by ~Nx.
 - ``shots``: Number of measurement samples per circuit. More shots = less statistical noise.
 - ``initial_layout``: Controls which physical qubits receive the packed circuit (see below).

@@ -181,24 +181,62 @@
     <span class="k">return</span> <span class="n">c_dtype</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_check_te_options</span><span class="p">(</span>
-    <span class="n">solver</span><span class="p">,</span> <span class="n">fast_measure</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span> <span class="n">preact_init</span><span class="p">:</span> <span class="nb">bool</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_solver_options</span><span class="p">(</span>
+    <span class="n">solver</span><span class="p">,</span>
+    <span class="n">fast_measure</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+    <span class="n">preact_trainable</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+    <span class="n">preact_init</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+    <span class="n">c_dtype</span><span class="p">,</span>
+    <span class="n">p_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""solver="te" rewrites each edge as a Fourier series, which is exact only</span>
-<span class="sd">    for unit preact weights and the |a|^2 - |b|^2 measurement. Run with</span>
-<span class="sd">    ``_checked_c_dtype``, before anything is built, reseeded or switched."""</span>
+<span class="w">    </span><span class="sd">"""Raise ``ValueError`` for a measurement, pre-activations or a precision</span>
+<span class="sd">    that ``solver`` cannot honour.</span>
+
+<span class="sd">    qml, qiskit and cudaq measure &lt;Z&gt; on the circuit, which is</span>
+<span class="sd">    ``fast_measure=False``. solver="te" rewrites each edge as a Fourier</span>
+<span class="sd">    series, which is exact only for unit preact weights and the |a|^2 - |b|^2</span>
+<span class="sd">    measurement, and computes in ``p_dtype``: a ``c_dtype`` that was passed</span>
+<span class="sd">    (None here if it was not) has to name that precision. Run with</span>
+<span class="sd">    ``_checked_c_dtype``, before anything is built, reseeded or switched.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">solver</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"qml"</span><span class="p">,</span> <span class="s2">"qiskit"</span><span class="p">,</span> <span class="s2">"cudaq"</span><span class="p">)</span> <span class="ow">and</span> <span class="n">fast_measure</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"solver=</span><span class="si">{</span><span class="n">solver</span><span class="si">!r}</span><span class="s2"> measures &lt;Z&gt; on the circuit, which is what "</span>
+            <span class="s2">"fast_measure=False computes: build the model with fast_measure=False"</span>
+        <span class="p">)</span>
     <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span> <span class="ow">and</span> <span class="p">(</span><span class="n">fast_measure</span> <span class="ow">or</span> <span class="n">preact_trainable</span> <span class="ow">or</span> <span class="n">preact_init</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
             <span class="s2">"solver='te' needs fast_measure=False, preact_trainable=False and "</span>
             <span class="s2">"preact_init=False"</span>
         <span class="p">)</span>
+    <span class="n">real</span> <span class="o">=</span> <span class="p">{</span><span class="n">torch</span><span class="o">.</span><span class="n">complex64</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">complex128</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">float64</span><span class="p">}</span>
+    <span class="k">if</span> <span class="n">solver</span> <span class="o">==</span> <span class="s2">"te"</span> <span class="ow">and</span> <span class="n">c_dtype</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">real</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">c_dtype</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span> <span class="o">!=</span> <span class="n">p_dtype</span><span class="p">:</span>
+        <span class="c1"># Also reached from set_solver, and from refine() and pruning when</span>
+        <span class="c1"># the model was cast after it was built: hence the second half.</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"solver='te' computes in p_dtype=</span><span class="si">{</span><span class="n">p_dtype</span><span class="si">}</span><span class="s2"> and does not use "</span>
+            <span class="sa">f</span><span class="s2">"c_dtype: c_dtype=</span><span class="si">{</span><span class="n">c_dtype</span><span class="si">}</span><span class="s2"> names another precision. Build the "</span>
+            <span class="s2">"model without c_dtype or choose the precision with p_dtype; on "</span>
+            <span class="s2">"a model that is already built, call model.set_solver('te', "</span>
+            <span class="sa">f</span><span class="s2">"c_dtype=</span><span class="si">{</span><span class="n">p_dtype</span><span class="si">}</span><span class="s2">) (layer.set_solver for a single layer)."</span>
+        <span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_checked_switch_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">kept</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""``_checked_c_dtype`` for set_solver, where ``c_dtype=None`` keeps ``kept``."""</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_checked_switch_c_dtype</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">solver</span><span class="p">,</span> <span class="n">kept</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""``_checked_c_dtype`` and ``_check_solver_options`` for set_solver of</span>
+<span class="sd">    ``module``, a layer or a model, where ``c_dtype=None`` keeps ``kept``."""</span>
+    <span class="n">request</span> <span class="o">=</span> <span class="n">kept</span> <span class="k">if</span> <span class="n">c_dtype</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">c_dtype</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_checked_c_dtype</span><span class="p">(</span>
-            <span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">kept</span> <span class="k">if</span> <span class="n">c_dtype</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">preact_trainable</span>
+        <span class="n">stored</span> <span class="o">=</span> <span class="n">_checked_c_dtype</span><span class="p">(</span>
+            <span class="n">solver</span><span class="p">,</span> <span class="n">module</span><span class="o">.</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">request</span><span class="p">,</span> <span class="n">module</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span> <span class="n">module</span><span class="o">.</span><span class="n">preact_trainable</span>
+        <span class="p">)</span>
+        <span class="n">_check_solver_options</span><span class="p">(</span>
+            <span class="n">solver</span><span class="p">,</span>
+            <span class="n">module</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
+            <span class="n">module</span><span class="o">.</span><span class="n">preact_trainable</span><span class="p">,</span>
+            <span class="n">module</span><span class="o">.</span><span class="n">preact_init</span><span class="p">,</span>
+            <span class="n">request</span><span class="p">,</span>
+            <span class="n">module</span><span class="o">.</span><span class="n">p_dtype</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="k">except</span> <span class="ne">ValueError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">c_dtype</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="s2">"c_dtype"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="nb">str</span><span class="p">(</span><span class="n">error</span><span class="p">):</span>
@@ -207,6 +245,7 @@
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2"> set_solver keeps the c_dtype unless one is passed: "</span>
             <span class="s2">"set_solver(solver, c_dtype=...)."</span>
         <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="kc">None</span>
+    <span class="k">return</span> <span class="n">stored</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_fused_epilogue_default</span><span class="p">(</span><span class="n">solver</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
@@ -304,6 +343,8 @@
 <span class="sd">        fast_measure : bool</span>
 <span class="sd">            Enable to use fast measurement in exact solver. Which would be quantum-inspired method.</span>
 <span class="sd">            When False, the exact solver simulates the exact measurement process of quantum circuit.</span>
+<span class="sd">            ``"qml"``, ``"qiskit"`` and ``"cudaq"`` measure &lt;Z&gt; and raise</span>
+<span class="sd">            ``ValueError`` unless it is False.</span>
 <span class="sd">        c_dtype : torch.dtype, optional</span>
 <span class="sd">            Compute dtype for quantum simulation. Supported values:</span>
 
@@ -318,6 +359,8 @@
 <span class="sd">            ``torch.float32`` / ``torch.float64`` mean ``torch.complex64`` /</span>
 <span class="sd">            ``torch.complex128``. For double precision use ``solver="exact"``</span>
 <span class="sd">            with ``torch.complex128`` and ``p_dtype=torch.float64``.</span>
+<span class="sd">            ``solver="te"`` computes in ``p_dtype`` and does not use</span>
+<span class="sd">            ``c_dtype``: one of another precision raises ``ValueError``.</span>
 <span class="sd">        p_dtype : torch.dtype</span>
 <span class="sd">            Parameter dtype (``torch.float32`` or ``torch.bfloat16``).</span>
 <span class="sd">            Use ``torch.bfloat16`` with bf16/fp8 ``c_dtype`` for full mixed-precision pipeline.</span>
@@ -376,7 +419,14 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"p_dim must be 2 or 4, got </span><span class="si">{</span><span class="n">p_dim</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_c_dtype_request</span> <span class="o">=</span> <span class="n">c_dtype</span>  <span class="c1"># as given: set_solver resolves it again</span>
         <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">_checked_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">)</span>
-        <span class="n">_check_te_options</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">fast_measure</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">,</span> <span class="n">preact_init</span><span class="p">)</span>
+        <span class="n">_check_solver_options</span><span class="p">(</span>
+            <span class="n">solver</span><span class="p">,</span>
+            <span class="n">fast_measure</span><span class="p">,</span>
+            <span class="n">preact_trainable</span><span class="p">,</span>
+            <span class="n">preact_init</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_c_dtype_request</span><span class="p">,</span>
+            <span class="n">p_dtype</span><span class="p">,</span>
+        <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">]</span> <span class="o">=</span> <span class="n">p_dim</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">solver_kwargs</span> <span class="o">=</span> <span class="n">solver_kwargs</span> <span class="ow">or</span> <span class="p">{}</span>
         <span class="c1"># Activation checkpointing for the rep loop (exact solver only).</span>
@@ -977,10 +1027,12 @@
 <span class="sd">                not carried over.</span>
 
 <span class="sd">        Raises, leaving the layer as it was: ``ValueError`` if the solver has</span>
-<span class="sd">        no kernel for the layer's ansatz, depth or ``c_dtype``, if ``"te"``</span>
-<span class="sd">        is asked of a layer with ``fast_measure=True``,</span>
-<span class="sd">        ``preact_trainable=True``, ``preact_init=True`` or preact weights</span>
-<span class="sd">        other than 1, or if one of the old and the new solver is a callable</span>
+<span class="sd">        no kernel for the layer's ansatz, depth or ``c_dtype``, if ``"qml"``,</span>
+<span class="sd">        ``"qiskit"`` or ``"cudaq"`` is asked of a layer with</span>
+<span class="sd">        ``fast_measure=True``, if ``"te"`` is asked of a layer with</span>
+<span class="sd">        ``fast_measure=True``, ``preact_trainable=True``, ``preact_init=True``,</span>
+<span class="sd">        preact weights other than 1 or a ``c_dtype`` of another precision</span>
+<span class="sd">        than ``p_dtype``, or if one of the old and the new solver is a callable</span>
 <span class="sd">        and the other a name (a callable reads theta in the layout of</span>
 <span class="sd">        ``theta_size``, so this holds unless the ansatz is a callable too);</span>
 <span class="sd">        ``ImportError`` if the solver's backend is not installed.</span>
@@ -1003,12 +1055,7 @@
             <span class="p">)</span>
         <span class="c1"># A layer pickled before set_solver existed has no request.</span>
         <span class="n">kept</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_c_dtype_request"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">)</span>
-        <span class="n">stored</span> <span class="o">=</span> <span class="n">_checked_switch_c_dtype</span><span class="p">(</span>
-            <span class="n">solver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ansatz</span><span class="p">,</span> <span class="n">kept</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">preact_trainable</span>
-        <span class="p">)</span>
-        <span class="n">_check_te_options</span><span class="p">(</span>
-            <span class="n">solver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">preact_trainable</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">preact_init</span>
-        <span class="p">)</span>
+        <span class="n">stored</span> <span class="o">=</span> <span class="n">_checked_switch_c_dtype</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">solver</span><span class="p">,</span> <span class="n">kept</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_check_te_preacts</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">preacts_weight</span><span class="p">,</span> <span class="n">solver</span><span class="p">)</span>
         <span class="k">return</span> <span class="p">(</span><span class="n">kept</span> <span class="k">if</span> <span class="n">c_dtype</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">c_dtype</span><span class="p">),</span> <span class="n">stored</span>
 
@@ -1052,7 +1099,7 @@
                 <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">in_dim</span><span class="p">):</span>
                     <span class="n">postacts</span><span class="p">[:,</span> <span class="n">j</span><span class="p">,</span> <span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">qml_solver</span><span class="p">(</span>
                         <span class="n">x</span><span class="o">=</span><span class="n">x</span><span class="p">[:,</span> <span class="n">i</span><span class="p">],</span>
-                        <span class="n">theta</span><span class="o">=</span><span class="n">theta_v</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">],</span>
+                        <span class="n">theta</span><span class="o">=</span><span class="n">theta_v</span><span class="p">[</span><span class="n">j</span><span class="p">,</span> <span class="n">i</span><span class="p">],</span>
                         <span class="n">reps</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span>
                         <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
                         <span class="n">qml_device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">qml_device</span><span class="p">,</span>
@@ -1311,26 +1358,7 @@
         <span class="n">pw_solver_v</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_preacts_w_natural</span><span class="p">()</span>
         <span class="n">pb_solver_v</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_preacts_b_natural</span><span class="p">()</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">solver</span> <span class="o">==</span> <span class="s2">"qml"</span><span class="p">:</span>
-            <span class="n">postacts</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span>
-                <span class="p">[</span>
-                    <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
-                        <span class="p">[</span>
-                            <span class="n">qml_solver</span><span class="p">(</span>
-                                <span class="n">x</span><span class="o">=</span><span class="n">x</span><span class="p">[:,</span> <span class="n">i</span><span class="p">],</span>
-                                <span class="n">theta</span><span class="o">=</span><span class="n">theta_v</span><span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">j</span><span class="p">],</span>
-                                <span class="n">reps</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span>
-                                <span class="n">device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
-                                <span class="n">qml_device</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">qml_device</span><span class="p">,</span>
-                            <span class="p">)</span>
-                            <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">in_dim</span><span class="p">)</span>
-                        <span class="p">],</span>
-                    <span class="p">)</span>
-                    <span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-                    <span class="o">.</span><span class="n">permute</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
-                    <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">out_dim</span><span class="p">)</span>
-                <span class="p">],</span>
-                <span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dtype</span><span class="p">)</span>
+            <span class="n">postacts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_run_solver</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">theta_v</span><span class="p">,</span> <span class="n">pw_solver_v</span><span class="p">,</span> <span class="n">pb_solver_v</span><span class="p">)</span>
         <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">solver</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">solver</span> <span class="ow">in</span> <span class="n">get_registry</span><span class="p">():</span>
             <span class="n">postacts</span> <span class="o">=</span> <span class="n">get_solver</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">solver</span><span class="p">)(</span>
                 <span class="n">x</span><span class="p">,</span>
@@ -1388,6 +1416,7 @@
             <span class="n">ba_trainable</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">ba_trainable</span><span class="p">,</span>
             <span class="n">is_batchnorm</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">is_batchnorm</span><span class="p">,</span>
             <span class="n">c_dtype</span><span class="o">=</span><span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_c_dtype_request"</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">),</span>
+            <span class="n">p_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dtype</span><span class="p">,</span>
             <span class="n">fast_measure</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span>
             <span class="n">p_dim</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">,</span>
@@ -1588,6 +1617,8 @@
 <span class="sd">            fast_measure : bool</span>
 <span class="sd">                Enable to use fast measurement in exact solver. Which would be quantum-inspired method.</span>
 <span class="sd">                When False, the exact solver simulates the exact measurement process of quantum circuit.</span>
+<span class="sd">                ``"qml"``, ``"qiskit"`` and ``"cudaq"`` measure &lt;Z&gt; and raise</span>
+<span class="sd">                ``ValueError`` unless it is False.</span>
 <span class="sd">            p_dtype : torch.dtype</span>
 <span class="sd">                Parameter dtype (``torch.float32`` or ``torch.bfloat16``).</span>
 <span class="sd">                Use ``torch.bfloat16`` with bf16/fp8 ``c_dtype`` for full mixed-precision pipeline.</span>
@@ -1605,12 +1636,16 @@
 <span class="sd">                ``torch.float32`` / ``torch.float64`` mean ``torch.complex64`` /</span>
 <span class="sd">                ``torch.complex128``. For double precision use ``solver="exact"``</span>
 <span class="sd">                with ``torch.complex128`` and ``p_dtype=torch.float64``.</span>
+<span class="sd">                ``solver="te"`` computes in ``p_dtype`` and does not use</span>
+<span class="sd">                ``c_dtype``: one of another precision raises ``ValueError``.</span>
 <span class="sd">            seed : Any</span>
 <span class="sd">                Random seed, default: None</span>
 <span class="sd">        """</span>
         <span class="nb">super</span><span class="p">(</span><span class="n">QKAN</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
         <span class="n">_checked_c_dtype</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">)</span>
-        <span class="n">_check_te_options</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">fast_measure</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">,</span> <span class="n">preact_init</span><span class="p">)</span>
+        <span class="n">_check_solver_options</span><span class="p">(</span>
+            <span class="n">solver</span><span class="p">,</span> <span class="n">fast_measure</span><span class="p">,</span> <span class="n">preact_trainable</span><span class="p">,</span> <span class="n">preact_init</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="n">p_dtype</span>
+        <span class="p">)</span>
 
         <span class="k">if</span> <span class="n">seed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">torch</span><span class="o">.</span><span class="n">manual_seed</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
@@ -1727,12 +1762,7 @@
 <span class="sd">        it was.</span>
 <span class="sd">        """</span>
         <span class="c1"># Everything that can refuse comes first.</span>
-        <span class="n">_checked_switch_c_dtype</span><span class="p">(</span>
-            <span class="n">solver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ansatz</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">preact_trainable</span>
-        <span class="p">)</span>
-        <span class="n">_check_te_options</span><span class="p">(</span>
-            <span class="n">solver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">preact_trainable</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">preact_init</span>
-        <span class="p">)</span>
+        <span class="n">_checked_switch_c_dtype</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">solver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span>
         <span class="n">layers</span> <span class="o">=</span> <span class="p">[</span><span class="n">m</span> <span class="k">for</span> <span class="n">m</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="o">.</span><span class="n">modules</span><span class="p">()</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">m</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">)]</span>
         <span class="n">checked</span> <span class="o">=</span> <span class="p">[</span><span class="n">layer</span><span class="o">.</span><span class="n">_checked_switch</span><span class="p">(</span><span class="n">solver</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">)</span> <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="n">layers</span><span class="p">]</span>
         <span class="c1"># Keyed by the module it replaces, so the layers go on sharing the</span>
@@ -1753,9 +1783,18 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_check_layers_follow</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""refine() and pruning rebuild from the model's own solver and</span>
-<span class="sd">        c_dtype: refuse when a layer was switched on its own."""</span>
+<span class="sd">        c_dtype: refuse when a layer was switched on its own, or when the</span>
+<span class="sd">        solver no longer takes the model's options (a te model that was cast)."""</span>
         <span class="n">c_dtype</span> <span class="o">=</span> <span class="n">_checked_c_dtype</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">solver</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ansatz</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">preact_trainable</span>
+        <span class="p">)</span>
+        <span class="n">_check_solver_options</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">solver</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">preact_trainable</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">preact_init</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">p_dtype</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">layer</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">):</span>
             <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">)</span> <span class="ow">and</span> <span class="p">(</span>
@@ -2975,6 +3014,7 @@
             <span class="n">fast_measure</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
             <span class="n">save_act</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">save_act</span><span class="p">,</span>
             <span class="n">c_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span>
+            <span class="n">p_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dtype</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span>
             <span class="n">p_dim</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">,</span>
         <span class="p">)</span>
@@ -3099,6 +3139,7 @@
             <span class="n">fast_measure</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">fast_measure</span><span class="p">,</span>
             <span class="n">save_act</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">save_act</span><span class="p">,</span>
             <span class="n">c_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">c_dtype</span><span class="p">,</span>
+            <span class="n">p_dtype</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dtype</span><span class="p">,</span>
             <span class="n">seed</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span>
             <span class="n">p_dim</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span><span class="p">,</span>
         <span class="p">)</span>

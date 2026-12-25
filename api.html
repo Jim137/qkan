@@ -1606,7 +1606,9 @@ fixed preact weights (see <code class="docutils literal notranslate"><span class
 <dt class="sig sig-object py" id="qkan.QKANLayer.fast_measure">
 <span class="sig-name descname"><span class="pre">fast_measure</span></span><a class="headerlink" href="#qkan.QKANLayer.fast_measure" title="Link to this definition"></a></dt>
 <dd><p>Enable to use fast measurement in exact solver. Which would be quantum-inspired method.
-When False, the exact solver simulates the exact measurement process of quantum circuit.</p>
+When False, the exact solver simulates the exact measurement process of quantum circuit.
+<code class="docutils literal notranslate"><span class="pre">&quot;qml&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;qiskit&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;cudaq&quot;</span></code> measure &lt;Z&gt; and raise
+<code class="docutils literal notranslate"><span class="pre">ValueError</span></code> unless it is False.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)">bool</a></p>
@@ -1629,7 +1631,9 @@ path for, raises <code class="docutils literal notranslate"><span class="pre">Va
 <code class="docutils literal notranslate"><span class="pre">solver=&quot;exact&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;cutn&quot;</span></code> on a complex-amplitude ansatz,
 <code class="docutils literal notranslate"><span class="pre">torch.float32</span></code> / <code class="docutils literal notranslate"><span class="pre">torch.float64</span></code> mean <code class="docutils literal notranslate"><span class="pre">torch.complex64</span></code> /
 <code class="docutils literal notranslate"><span class="pre">torch.complex128</span></code>. For double precision use <code class="docutils literal notranslate"><span class="pre">solver=&quot;exact&quot;</span></code>
-with <code class="docutils literal notranslate"><span class="pre">torch.complex128</span></code> and <code class="docutils literal notranslate"><span class="pre">p_dtype=torch.float64</span></code>.</p>
+with <code class="docutils literal notranslate"><span class="pre">torch.complex128</span></code> and <code class="docutils literal notranslate"><span class="pre">p_dtype=torch.float64</span></code>.
+<code class="docutils literal notranslate"><span class="pre">solver=&quot;te&quot;</span></code> computes in <code class="docutils literal notranslate"><span class="pre">p_dtype</span></code> and does not use
+<code class="docutils literal notranslate"><span class="pre">c_dtype</span></code>: one of another precision raises <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>torch.dtype, optional</p>
@@ -1773,10 +1777,12 @@ not carried over.</p></li>
 </dd>
 </dl>
 <p>Raises, leaving the layer as it was: <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> if the solver has
-no kernel for the layer’s ansatz, depth or <code class="docutils literal notranslate"><span class="pre">c_dtype</span></code>, if <code class="docutils literal notranslate"><span class="pre">&quot;te&quot;</span></code>
-is asked of a layer with <code class="docutils literal notranslate"><span class="pre">fast_measure=True</span></code>,
-<code class="docutils literal notranslate"><span class="pre">preact_trainable=True</span></code>, <code class="docutils literal notranslate"><span class="pre">preact_init=True</span></code> or preact weights
-other than 1, or if one of the old and the new solver is a callable
+no kernel for the layer’s ansatz, depth or <code class="docutils literal notranslate"><span class="pre">c_dtype</span></code>, if <code class="docutils literal notranslate"><span class="pre">&quot;qml&quot;</span></code>,
+<code class="docutils literal notranslate"><span class="pre">&quot;qiskit&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;cudaq&quot;</span></code> is asked of a layer with
+<code class="docutils literal notranslate"><span class="pre">fast_measure=True</span></code>, if <code class="docutils literal notranslate"><span class="pre">&quot;te&quot;</span></code> is asked of a layer with
+<code class="docutils literal notranslate"><span class="pre">fast_measure=True</span></code>, <code class="docutils literal notranslate"><span class="pre">preact_trainable=True</span></code>, <code class="docutils literal notranslate"><span class="pre">preact_init=True</span></code>,
+preact weights other than 1 or a <code class="docutils literal notranslate"><span class="pre">c_dtype</span></code> of another precision
+than <code class="docutils literal notranslate"><span class="pre">p_dtype</span></code>, or if one of the old and the new solver is a callable
 and the other a name (a callable reads theta in the layout of
 <code class="docutils literal notranslate"><span class="pre">theta_size</span></code>, so this holds unless the ansatz is a callable too);
 <code class="docutils literal notranslate"><span class="pre">ImportError</span></code> if the solver’s backend is not installed.</p>

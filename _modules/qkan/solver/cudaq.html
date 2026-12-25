@@ -98,13 +98,13 @@
 <span class="sd">QKAN solver for CUDA-Q GPU-accelerated simulation or QPU execution.</span>
 <span class="sd">"""</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Optional</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._base</span><span class="w"> </span><span class="kn">import</span> <span class="n">QKANSolver</span><span class="p">,</span> <span class="n">register</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">check_ansatz</span>
 
 <span class="k">try</span><span class="p">:</span>
     <span class="kn">import</span><span class="w"> </span><span class="nn">cudaq</span>  <span class="c1"># type: ignore</span>
@@ -115,6 +115,7 @@
 
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._mitigation</span><span class="w"> </span><span class="kn">import</span> <span class="n">_apply_mitigation</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._param_shift</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParamShift</span><span class="p">,</span> <span class="n">encoding_angles</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.layout</span><span class="w"> </span><span class="kn">import</span> <span class="n">DeviceProfile</span><span class="p">,</span> <span class="n">rank_qubits</span>
 
 <span class="c1"># ---------------------------------------------------------------------------</span>
@@ -318,6 +319,50 @@
     <span class="k">return</span> <span class="n">kernel</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_build_cudaq_parallel_pz_preact_folded_kernel</span><span class="p">(</span>
+    <span class="n">n_qubits</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">scale_factor</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">layout</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Build a gate-folded parallel pz preact kernel for ZNE."""</span>
+    <span class="n">n_folds</span> <span class="o">=</span> <span class="p">(</span><span class="n">scale_factor</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">//</span> <span class="mi">2</span>
+    <span class="n">width</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">layout</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
+
+    <span class="nd">@cudaq</span><span class="o">.</span><span class="n">kernel</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">kernel</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">all_thetas</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">]):</span>
+        <span class="n">qubits</span> <span class="o">=</span> <span class="n">cudaq</span><span class="o">.</span><span class="n">qvector</span><span class="p">(</span><span class="n">width</span><span class="p">)</span>
+        <span class="n">params_per</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="p">(</span><span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">q_idx</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_qubits</span><span class="p">):</span>
+            <span class="n">phys</span> <span class="o">=</span> <span class="n">layout</span><span class="p">[</span><span class="n">q_idx</span><span class="p">]</span>
+            <span class="n">offset</span> <span class="o">=</span> <span class="n">q_idx</span> <span class="o">*</span> <span class="n">params_per</span>
+            <span class="n">x_off</span> <span class="o">=</span> <span class="n">q_idx</span> <span class="o">*</span> <span class="n">reps</span>
+            <span class="n">h</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">reps</span><span class="p">):</span>
+                <span class="n">rz</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">l</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">rz</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">[</span><span class="n">x_off</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="n">rz</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="k">for</span> <span class="n">_f</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_folds</span><span class="p">):</span>
+                <span class="n">ry</span><span class="p">(</span><span class="o">-</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">rz</span><span class="p">(</span><span class="o">-</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">reps</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">):</span>
+                    <span class="n">rz</span><span class="p">(</span><span class="o">-</span><span class="n">encoded_xs</span><span class="p">[</span><span class="n">x_off</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">ry</span><span class="p">(</span><span class="o">-</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">l</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">rz</span><span class="p">(</span><span class="o">-</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">h</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">h</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">reps</span><span class="p">):</span>
+                    <span class="n">rz</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">l</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">rz</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">[</span><span class="n">x_off</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">rz</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+
+    <span class="k">return</span> <span class="n">kernel</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_build_cudaq_parallel_real_folded_kernel</span><span class="p">(</span>
     <span class="n">n_qubits</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -353,6 +398,45 @@
                     <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
                     <span class="n">z</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
                     <span class="n">ry</span><span class="p">(</span><span class="n">x_vals</span><span class="p">[</span><span class="n">q_idx</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+
+    <span class="k">return</span> <span class="n">kernel</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_build_cudaq_parallel_real_preact_folded_kernel</span><span class="p">(</span>
+    <span class="n">n_qubits</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">scale_factor</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">layout</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Build a gate-folded parallel real preact kernel for ZNE."""</span>
+    <span class="n">n_folds</span> <span class="o">=</span> <span class="p">(</span><span class="n">scale_factor</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="o">//</span> <span class="mi">2</span>
+    <span class="n">width</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">layout</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
+
+    <span class="nd">@cudaq</span><span class="o">.</span><span class="n">kernel</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">kernel</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">all_thetas</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">]):</span>
+        <span class="n">qubits</span> <span class="o">=</span> <span class="n">cudaq</span><span class="o">.</span><span class="n">qvector</span><span class="p">(</span><span class="n">width</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">q_idx</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_qubits</span><span class="p">):</span>
+            <span class="n">phys</span> <span class="o">=</span> <span class="n">layout</span><span class="p">[</span><span class="n">q_idx</span><span class="p">]</span>
+            <span class="n">offset</span> <span class="o">=</span> <span class="n">q_idx</span> <span class="o">*</span> <span class="n">reps</span>
+            <span class="n">h</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">reps</span><span class="p">):</span>
+                <span class="n">x</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">z</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">ry</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="k">for</span> <span class="n">_f</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_folds</span><span class="p">):</span>
+                <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">reps</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">):</span>
+                    <span class="n">ry</span><span class="p">(</span><span class="o">-</span><span class="n">encoded_xs</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">z</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">ry</span><span class="p">(</span><span class="o">-</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">x</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">h</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">h</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">reps</span><span class="p">):</span>
+                    <span class="n">x</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">z</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                    <span class="n">ry</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
 
     <span class="k">return</span> <span class="n">kernel</span>
 
@@ -557,6 +641,34 @@
     <span class="k">return</span> <span class="n">kernel</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_build_cudaq_parallel_pz_preact_kernel</span><span class="p">(</span>
+    <span class="n">n_qubits</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">layout</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Build a CUDA-Q kernel that runs N independent pz circuits with trainable</span>
+<span class="sd">    preactivation in parallel."""</span>
+    <span class="n">width</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">layout</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
+
+    <span class="nd">@cudaq</span><span class="o">.</span><span class="n">kernel</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">kernel</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">all_thetas</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">]):</span>
+        <span class="n">qubits</span> <span class="o">=</span> <span class="n">cudaq</span><span class="o">.</span><span class="n">qvector</span><span class="p">(</span><span class="n">width</span><span class="p">)</span>
+        <span class="n">params_per</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="p">(</span><span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">q_idx</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_qubits</span><span class="p">):</span>
+            <span class="n">phys</span> <span class="o">=</span> <span class="n">layout</span><span class="p">[</span><span class="n">q_idx</span><span class="p">]</span>
+            <span class="n">h</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="n">offset</span> <span class="o">=</span> <span class="n">q_idx</span> <span class="o">*</span> <span class="n">params_per</span>
+            <span class="n">x_off</span> <span class="o">=</span> <span class="n">q_idx</span> <span class="o">*</span> <span class="n">reps</span>
+            <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">reps</span><span class="p">):</span>
+                <span class="n">rz</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">l</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">rz</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">[</span><span class="n">x_off</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="n">rz</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+
+    <span class="k">return</span> <span class="n">kernel</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_build_cudaq_parallel_real_kernel</span><span class="p">(</span>
     <span class="n">n_qubits</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
     <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -577,6 +689,31 @@
                 <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
                 <span class="n">z</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
                 <span class="n">ry</span><span class="p">(</span><span class="n">x_vals</span><span class="p">[</span><span class="n">q_idx</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+
+    <span class="k">return</span> <span class="n">kernel</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_build_cudaq_parallel_real_preact_kernel</span><span class="p">(</span>
+    <span class="n">n_qubits</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+    <span class="n">layout</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Build a CUDA-Q kernel that runs N independent real circuits with</span>
+<span class="sd">    trainable preactivation in parallel."""</span>
+    <span class="n">width</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">layout</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
+
+    <span class="nd">@cudaq</span><span class="o">.</span><span class="n">kernel</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">kernel</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">],</span> <span class="n">all_thetas</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">float</span><span class="p">]):</span>
+        <span class="n">qubits</span> <span class="o">=</span> <span class="n">cudaq</span><span class="o">.</span><span class="n">qvector</span><span class="p">(</span><span class="n">width</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">q_idx</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_qubits</span><span class="p">):</span>
+            <span class="n">phys</span> <span class="o">=</span> <span class="n">layout</span><span class="p">[</span><span class="n">q_idx</span><span class="p">]</span>
+            <span class="n">h</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+            <span class="n">offset</span> <span class="o">=</span> <span class="n">q_idx</span> <span class="o">*</span> <span class="n">reps</span>
+            <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">reps</span><span class="p">):</span>
+                <span class="n">x</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">ry</span><span class="p">(</span><span class="n">all_thetas</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">z</span><span class="p">(</span><span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
+                <span class="n">ry</span><span class="p">(</span><span class="n">encoded_xs</span><span class="p">[</span><span class="n">offset</span> <span class="o">+</span> <span class="n">l</span><span class="p">],</span> <span class="n">qubits</span><span class="p">[</span><span class="n">phys</span><span class="p">])</span>
 
     <span class="k">return</span> <span class="n">kernel</span>
 
@@ -664,6 +801,39 @@
     <span class="n">slot_layout</span> <span class="o">=</span> <span class="n">layout</span> <span class="o">+</span> <span class="p">[</span><span class="n">q</span> <span class="k">for</span> <span class="n">q</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">width</span><span class="p">)</span> <span class="k">if</span> <span class="n">q</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">used</span><span class="p">]</span>
     <span class="n">n_slots</span> <span class="o">=</span> <span class="n">width</span>
 
+    <span class="c1"># Per (ansatz, preacts_trainable): the kernel builders (plain, folded), the</span>
+    <span class="c1"># thetas of one circuit, and whether a circuit takes one encoding angle</span>
+    <span class="c1"># per rep (w * x + b) or x itself. rpz always takes w * x + b.</span>
+    <span class="k">if</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">):</span>
+        <span class="n">theta_per</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="p">(</span><span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="n">per_rep</span> <span class="o">=</span> <span class="n">preacts_trainable</span>
+        <span class="k">if</span> <span class="n">preacts_trainable</span><span class="p">:</span>
+            <span class="n">build</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_pz_preact_kernel</span>
+            <span class="n">build_folded</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_pz_preact_folded_kernel</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">build</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_pz_kernel</span>
+            <span class="n">build_folded</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_pz_folded_kernel</span>
+    <span class="k">elif</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">):</span>
+        <span class="n">theta_per</span> <span class="o">=</span> <span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span>
+        <span class="n">per_rep</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="n">build</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_rpz_kernel</span>
+        <span class="n">build_folded</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_rpz_folded_kernel</span>
+    <span class="k">elif</span> <span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"real"</span><span class="p">:</span>
+        <span class="n">theta_per</span> <span class="o">=</span> <span class="n">reps</span>
+        <span class="n">per_rep</span> <span class="o">=</span> <span class="n">preacts_trainable</span>
+        <span class="k">if</span> <span class="n">preacts_trainable</span><span class="p">:</span>
+            <span class="n">build</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_real_preact_kernel</span>
+            <span class="n">build_folded</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_real_preact_folded_kernel</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">build</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_real_kernel</span>
+            <span class="n">build_folded</span> <span class="o">=</span> <span class="n">_build_cudaq_parallel_real_folded_kernel</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"solver='cudaq' has no kernel for ansatz '</span><span class="si">{</span><span class="n">ansatz</span><span class="si">}</span><span class="s2">': it implements "</span>
+            <span class="s2">"'pz_encoding', 'rpz_encoding' and 'real'. Use solver='exact' for "</span>
+            <span class="s2">"this ansatz."</span>
+        <span class="p">)</span>
+
     <span class="c1"># Build the kernel once per shape — construction recompiles MLIR, so</span>
     <span class="c1"># cache on the full shape key alongside the single-qubit kernels.</span>
     <span class="n">cache_key</span> <span class="o">=</span> <span class="p">(</span>
@@ -675,35 +845,13 @@
         <span class="nb">tuple</span><span class="p">(</span><span class="n">slot_layout</span><span class="p">),</span>
     <span class="p">)</span>
     <span class="n">par_kernel</span> <span class="o">=</span> <span class="n">_CUDAQ_KERNEL_CACHE</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">cache_key</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">par_kernel</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">pass</span>
-    <span class="k">elif</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">preacts_trainable</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">par_kernel</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">par_kernel</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">_build_cudaq_parallel_pz_folded_kernel</span><span class="p">(</span>
-                <span class="n">n_slots</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">scale_factor</span><span class="p">,</span> <span class="n">slot_layout</span>
-            <span class="p">)</span>
+            <span class="n">build_folded</span><span class="p">(</span><span class="n">n_slots</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">scale_factor</span><span class="p">,</span> <span class="n">slot_layout</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">scale_factor</span> <span class="o">&gt;</span> <span class="mi">1</span>
-            <span class="k">else</span> <span class="n">_build_cudaq_parallel_pz_kernel</span><span class="p">(</span><span class="n">n_slots</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">slot_layout</span><span class="p">)</span>
+            <span class="k">else</span> <span class="n">build</span><span class="p">(</span><span class="n">n_slots</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">slot_layout</span><span class="p">)</span>
         <span class="p">)</span>
-    <span class="k">elif</span> <span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"real"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">preacts_trainable</span><span class="p">:</span>
-        <span class="n">par_kernel</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">_build_cudaq_parallel_real_folded_kernel</span><span class="p">(</span>
-                <span class="n">n_slots</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">scale_factor</span><span class="p">,</span> <span class="n">slot_layout</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">scale_factor</span> <span class="o">&gt;</span> <span class="mi">1</span>
-            <span class="k">else</span> <span class="n">_build_cudaq_parallel_real_kernel</span><span class="p">(</span><span class="n">n_slots</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">slot_layout</span><span class="p">)</span>
-        <span class="p">)</span>
-    <span class="k">elif</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">)</span> <span class="ow">or</span> <span class="n">preacts_trainable</span><span class="p">:</span>
-        <span class="n">par_kernel</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">_build_cudaq_parallel_rpz_folded_kernel</span><span class="p">(</span>
-                <span class="n">n_slots</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">scale_factor</span><span class="p">,</span> <span class="n">slot_layout</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">scale_factor</span> <span class="o">&gt;</span> <span class="mi">1</span>
-            <span class="k">else</span> <span class="n">_build_cudaq_parallel_rpz_kernel</span><span class="p">(</span><span class="n">n_slots</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">slot_layout</span><span class="p">)</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">NotImplementedError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Parallel not supported for ansatz '</span><span class="si">{</span><span class="n">ansatz</span><span class="si">}</span><span class="s2">'"</span><span class="p">)</span>
-    <span class="n">_CUDAQ_KERNEL_CACHE</span><span class="p">[</span><span class="n">cache_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">par_kernel</span>
+        <span class="n">_CUDAQ_KERNEL_CACHE</span><span class="p">[</span><span class="n">cache_key</span><span class="p">]</span> <span class="o">=</span> <span class="n">par_kernel</span>
 
     <span class="n">spin_sum</span> <span class="o">=</span> <span class="n">cudaq</span><span class="o">.</span><span class="n">spin</span><span class="o">.</span><span class="n">z</span><span class="p">(</span><span class="n">layout</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
     <span class="k">for</span> <span class="n">q_idx</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">n_qubits</span><span class="p">):</span>
@@ -714,45 +862,19 @@
         <span class="n">chunk</span> <span class="o">=</span> <span class="n">all_args</span><span class="p">[</span><span class="n">start</span><span class="p">:</span><span class="n">end</span><span class="p">]</span>
         <span class="n">chunk_size</span> <span class="o">=</span> <span class="n">end</span> <span class="o">-</span> <span class="n">start</span>
 
-        <span class="c1"># Flatten args and pad to n_qubits</span>
-        <span class="k">if</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">preacts_trainable</span><span class="p">:</span>
-            <span class="n">x_vals</span> <span class="o">=</span> <span class="p">[</span><span class="n">a</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">chunk</span><span class="p">]</span>
-            <span class="n">all_thetas</span> <span class="o">=</span> <span class="p">[]</span>
-            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">chunk</span><span class="p">:</span>
-                <span class="n">all_thetas</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">a</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
-            <span class="k">if</span> <span class="n">chunk_size</span> <span class="o">&lt;</span> <span class="n">n_slots</span><span class="p">:</span>
-                <span class="n">x_vals</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="mf">0.0</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">n_slots</span> <span class="o">-</span> <span class="n">chunk_size</span><span class="p">))</span>
-                <span class="n">pad_thetas</span> <span class="o">=</span> <span class="p">[</span><span class="mf">0.0</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="p">(</span><span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">))</span>
-                <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_slots</span> <span class="o">-</span> <span class="n">chunk_size</span><span class="p">):</span>
-                    <span class="n">all_thetas</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">pad_thetas</span><span class="p">)</span>
-            <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="n">x_vals</span><span class="p">,</span> <span class="n">all_thetas</span><span class="p">)</span>
-
-        <span class="k">elif</span> <span class="n">ansatz</span> <span class="o">==</span> <span class="s2">"real"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">preacts_trainable</span><span class="p">:</span>
-            <span class="n">x_vals</span> <span class="o">=</span> <span class="p">[</span><span class="n">a</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">chunk</span><span class="p">]</span>
-            <span class="n">all_thetas</span> <span class="o">=</span> <span class="p">[]</span>
-            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">chunk</span><span class="p">:</span>
-                <span class="n">all_thetas</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">a</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
-            <span class="k">if</span> <span class="n">chunk_size</span> <span class="o">&lt;</span> <span class="n">n_slots</span><span class="p">:</span>
-                <span class="n">x_vals</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="mf">0.0</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">n_slots</span> <span class="o">-</span> <span class="n">chunk_size</span><span class="p">))</span>
-                <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_slots</span> <span class="o">-</span> <span class="n">chunk_size</span><span class="p">):</span>
-                    <span class="n">all_thetas</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="mf">0.0</span><span class="p">]</span> <span class="o">*</span> <span class="n">reps</span><span class="p">)</span>
-            <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="n">x_vals</span><span class="p">,</span> <span class="n">all_thetas</span><span class="p">)</span>
-
-        <span class="k">else</span><span class="p">:</span>  <span class="c1"># rpz or preacts_trainable</span>
-            <span class="n">encoded_xs</span> <span class="o">=</span> <span class="p">[]</span>
-            <span class="n">all_thetas</span> <span class="o">=</span> <span class="p">[]</span>
-            <span class="k">for</span> <span class="n">a</span> <span class="ow">in</span> <span class="n">chunk</span><span class="p">:</span>
-                <span class="n">enc</span><span class="p">,</span> <span class="n">t</span> <span class="o">=</span> <span class="n">a</span>
-                <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">enc</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
-                    <span class="n">encoded_xs</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">enc</span><span class="p">)</span>
-                <span class="k">else</span><span class="p">:</span>
-                    <span class="n">encoded_xs</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="n">enc</span><span class="p">]</span> <span class="o">*</span> <span class="n">reps</span><span class="p">)</span>
-                <span class="n">all_thetas</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">t</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">chunk_size</span> <span class="o">&lt;</span> <span class="n">n_slots</span><span class="p">:</span>
-                <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n_slots</span> <span class="o">-</span> <span class="n">chunk_size</span><span class="p">):</span>
-                    <span class="n">encoded_xs</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="mf">0.0</span><span class="p">]</span> <span class="o">*</span> <span class="n">reps</span><span class="p">)</span>
-                    <span class="n">all_thetas</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="mf">0.0</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">reps</span> <span class="o">+</span> <span class="mi">1</span><span class="p">))</span>
-            <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="n">encoded_xs</span><span class="p">,</span> <span class="n">all_thetas</span><span class="p">)</span>
+        <span class="c1"># Flatten args and pad to n_slots</span>
+        <span class="n">x_vals</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">all_thetas</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">enc</span><span class="p">,</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">chunk</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">per_rep</span><span class="p">:</span>
+                <span class="n">x_vals</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">enc</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">x_vals</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">enc</span><span class="p">)</span>
+            <span class="n">all_thetas</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">t</span><span class="p">)</span>
+        <span class="n">n_pad</span> <span class="o">=</span> <span class="n">n_slots</span> <span class="o">-</span> <span class="n">chunk_size</span>
+        <span class="n">x_vals</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="mf">0.0</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">n_pad</span> <span class="o">*</span> <span class="p">(</span><span class="n">reps</span> <span class="k">if</span> <span class="n">per_rep</span> <span class="k">else</span> <span class="mi">1</span><span class="p">)))</span>
+        <span class="n">all_thetas</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="mf">0.0</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="n">n_pad</span> <span class="o">*</span> <span class="n">theta_per</span><span class="p">))</span>
+        <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="n">x_vals</span><span class="p">,</span> <span class="n">all_thetas</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="n">expectation_via_sample</span><span class="p">:</span>
             <span class="c1"># Some REST targets (quantum_machines) mis-handle multi-term</span>
@@ -802,20 +924,8 @@
         <span class="n">repeat_in</span> <span class="o">=</span> <span class="n">in_dim</span> <span class="o">//</span> <span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span>
         <span class="n">theta</span> <span class="o">=</span> <span class="n">theta</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">repeat_out</span><span class="p">,</span> <span class="n">repeat_in</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[:,</span> <span class="p">:</span><span class="n">in_dim</span><span class="p">,</span> <span class="p">:,</span> <span class="p">:]</span>
 
-    <span class="n">_needs_encoded_x</span> <span class="o">=</span> <span class="n">preacts_trainable</span> <span class="ow">or</span> <span class="n">ansatz</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">)</span>
-    <span class="n">encoded_x</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="k">if</span> <span class="n">_needs_encoded_x</span><span class="p">:</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">preacts_weight</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">!=</span> <span class="mi">3</span><span class="p">:</span>
-            <span class="n">preacts_weight</span> <span class="o">=</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-            <span class="n">preacts_bias</span> <span class="o">=</span> <span class="n">preacts_bias</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="n">in_dim</span><span class="p">:</span>
-            <span class="n">repeat_out</span> <span class="o">=</span> <span class="n">out_dim</span>
-            <span class="n">repeat_in</span> <span class="o">=</span> <span class="n">in_dim</span> <span class="o">//</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mi">1</span>
-            <span class="n">preacts_weight</span> <span class="o">=</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">repeat_out</span><span class="p">,</span> <span class="n">repeat_in</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[</span>
-                <span class="p">:,</span> <span class="p">:</span><span class="n">in_dim</span><span class="p">,</span> <span class="p">:</span>
-            <span class="p">]</span>
-            <span class="n">preacts_bias</span> <span class="o">=</span> <span class="n">preacts_bias</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">repeat_out</span><span class="p">,</span> <span class="n">repeat_in</span><span class="p">,</span> <span class="mi">1</span><span class="p">)[:,</span> <span class="p">:</span><span class="n">in_dim</span><span class="p">,</span> <span class="p">:]</span>
-        <span class="n">encoded_x</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">einsum</span><span class="p">(</span><span class="s2">"oir,bi-&gt;boir"</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">x</span><span class="p">)</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">preacts_bias</span><span class="p">)</span>
+    <span class="n">encoded_x</span> <span class="o">=</span> <span class="n">encoding_angles</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
+    <span class="n">_needs_encoded_x</span> <span class="o">=</span> <span class="n">encoded_x</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
 
     <span class="n">x_np</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
     <span class="n">theta_np</span> <span class="o">=</span> <span class="n">theta</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span>
@@ -881,82 +991,6 @@
 
     <span class="n">output</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">tensor</span><span class="p">(</span><span class="n">expvals</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">x</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">x</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">output</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">batch</span><span class="p">,</span> <span class="n">out_dim</span><span class="p">,</span> <span class="n">in_dim</span><span class="p">)</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">_CudaqParamShift</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">Function</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Autograd function using parameter-shift rule for CUDA-Q circuits."""</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span><span class="p">):</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">save_for_backward</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">)</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">reps</span> <span class="o">=</span> <span class="n">reps</span>
-        <span class="n">ctx</span><span class="o">.</span><span class="n">config</span> <span class="o">=</span> <span class="n">config</span>
-        <span class="k">return</span> <span class="n">_cudaq_evaluate</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">backward</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">grad_output</span><span class="p">):</span>
-        <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">saved_tensors</span>
-        <span class="n">reps</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">reps</span>
-        <span class="n">config</span> <span class="o">=</span> <span class="n">ctx</span><span class="o">.</span><span class="n">config</span>
-        <span class="n">shift</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span> <span class="o">/</span> <span class="mi">2</span>
-
-        <span class="n">grad_theta</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">theta</span><span class="p">)</span>
-        <span class="n">flat_theta</span> <span class="o">=</span> <span class="n">theta</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">flat_theta</span><span class="o">.</span><span class="n">numel</span><span class="p">()):</span>
-            <span class="n">theta_plus</span> <span class="o">=</span> <span class="n">flat_theta</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-            <span class="n">theta_plus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">+=</span> <span class="n">shift</span>
-            <span class="n">theta_minus</span> <span class="o">=</span> <span class="n">flat_theta</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-            <span class="n">theta_minus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">-=</span> <span class="n">shift</span>
-
-            <span class="n">f_plus</span> <span class="o">=</span> <span class="n">_cudaq_evaluate</span><span class="p">(</span>
-                <span class="n">x</span><span class="p">,</span> <span class="n">theta_plus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-            <span class="p">)</span>
-            <span class="n">f_minus</span> <span class="o">=</span> <span class="n">_cudaq_evaluate</span><span class="p">(</span>
-                <span class="n">x</span><span class="p">,</span> <span class="n">theta_minus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">theta</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-            <span class="p">)</span>
-            <span class="n">grad_theta</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="n">k</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">grad_output</span> <span class="o">*</span> <span class="p">(</span><span class="n">f_plus</span> <span class="o">-</span> <span class="n">f_minus</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">shift</span><span class="p">))</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-
-        <span class="n">grad_pw</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">preacts_w</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
-            <span class="n">grad_pw</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">preacts_w</span><span class="p">)</span>
-            <span class="n">flat_pw</span> <span class="o">=</span> <span class="n">preacts_w</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">flat_pw</span><span class="o">.</span><span class="n">numel</span><span class="p">()):</span>
-                <span class="n">pw_plus</span> <span class="o">=</span> <span class="n">flat_pw</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-                <span class="n">pw_plus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">+=</span> <span class="n">shift</span>
-                <span class="n">pw_minus</span> <span class="o">=</span> <span class="n">flat_pw</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-                <span class="n">pw_minus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">-=</span> <span class="n">shift</span>
-                <span class="n">f_plus</span> <span class="o">=</span> <span class="n">_cudaq_evaluate</span><span class="p">(</span>
-                    <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">pw_plus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">preacts_w</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-                <span class="p">)</span>
-                <span class="n">f_minus</span> <span class="o">=</span> <span class="n">_cudaq_evaluate</span><span class="p">(</span>
-                    <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">pw_minus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">preacts_w</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">preacts_b</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-                <span class="p">)</span>
-                <span class="n">grad_pw</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="n">k</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">grad_output</span> <span class="o">*</span> <span class="p">(</span><span class="n">f_plus</span> <span class="o">-</span> <span class="n">f_minus</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">shift</span><span class="p">))</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-
-        <span class="n">grad_pb</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">preacts_b</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">:</span>
-            <span class="n">grad_pb</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">preacts_b</span><span class="p">)</span>
-            <span class="n">flat_pb</span> <span class="o">=</span> <span class="n">preacts_b</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">flat_pb</span><span class="o">.</span><span class="n">numel</span><span class="p">()):</span>
-                <span class="n">pb_plus</span> <span class="o">=</span> <span class="n">flat_pb</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-                <span class="n">pb_plus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">+=</span> <span class="n">shift</span>
-                <span class="n">pb_minus</span> <span class="o">=</span> <span class="n">flat_pb</span><span class="o">.</span><span class="n">clone</span><span class="p">()</span>
-                <span class="n">pb_minus</span><span class="p">[</span><span class="n">k</span><span class="p">]</span> <span class="o">-=</span> <span class="n">shift</span>
-                <span class="n">f_plus</span> <span class="o">=</span> <span class="n">_cudaq_evaluate</span><span class="p">(</span>
-                    <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">pb_plus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">preacts_b</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-                <span class="p">)</span>
-                <span class="n">f_minus</span> <span class="o">=</span> <span class="n">_cudaq_evaluate</span><span class="p">(</span>
-                    <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_w</span><span class="p">,</span> <span class="n">pb_minus</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">preacts_b</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-                <span class="p">)</span>
-                <span class="n">grad_pb</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">)[</span><span class="n">k</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">grad_output</span> <span class="o">*</span> <span class="p">(</span><span class="n">f_plus</span> <span class="o">-</span> <span class="n">f_minus</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">shift</span><span class="p">))</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
-
-        <span class="k">return</span> <span class="kc">None</span><span class="p">,</span> <span class="n">grad_theta</span><span class="p">,</span> <span class="n">grad_pw</span><span class="p">,</span> <span class="n">grad_pb</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span>
 
 
 <span class="c1"># Calibration snapshots fetched per machine ARN; cached for the process</span>
@@ -1219,18 +1253,9 @@
         <span class="s2">"mitigation"</span><span class="p">:</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"mitigation"</span><span class="p">,</span> <span class="p">{}),</span>
     <span class="p">}</span>
 
-    <span class="n">needs_grad</span> <span class="o">=</span> <span class="n">theta</span><span class="o">.</span><span class="n">requires_grad</span> <span class="ow">or</span> <span class="n">x</span><span class="o">.</span><span class="n">requires_grad</span>
-    <span class="k">if</span> <span class="n">preacts_trainable</span><span class="p">:</span>
-        <span class="n">needs_grad</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">needs_grad</span> <span class="ow">or</span> <span class="n">preacts_weight</span><span class="o">.</span><span class="n">requires_grad</span> <span class="ow">or</span> <span class="n">preacts_bias</span><span class="o">.</span><span class="n">requires_grad</span>
-        <span class="p">)</span>
-
-    <span class="k">if</span> <span class="n">needs_grad</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_CudaqParamShift</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span>
-            <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">_cudaq_evaluate</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span><span class="p">)</span></div>
+    <span class="k">return</span> <span class="n">ParamShift</span><span class="o">.</span><span class="n">apply</span><span class="p">(</span>
+        <span class="n">_cudaq_evaluate</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">theta</span><span class="p">,</span> <span class="n">preacts_weight</span><span class="p">,</span> <span class="n">preacts_bias</span><span class="p">,</span> <span class="n">reps</span><span class="p">,</span> <span class="n">config</span>
+    <span class="p">)</span></div>
 
 
 
@@ -1238,6 +1263,14 @@
 <span class="w">    </span><span class="sd">"""NVIDIA CUDA-Q solver (registered as ``"cudaq"``)."""</span>
 
     <span class="n">name</span> <span class="o">=</span> <span class="s2">"cudaq"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">check</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ansatz</span><span class="p">,</span> <span class="n">c_dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">reps</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">check_ansatz</span><span class="p">(</span>
+            <span class="s2">"cudaq"</span><span class="p">,</span>
+            <span class="n">ansatz</span><span class="p">,</span>
+            <span class="p">(</span><span class="s2">"pz_encoding"</span><span class="p">,</span> <span class="s2">"pz"</span><span class="p">,</span> <span class="s2">"rpz_encoding"</span><span class="p">,</span> <span class="s2">"rpz"</span><span class="p">,</span> <span class="s2">"real"</span><span class="p">),</span>
+            <span class="s2">"'pz_encoding', 'rpz_encoding' and 'real'"</span><span class="p">,</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
