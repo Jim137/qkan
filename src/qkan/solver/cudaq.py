@@ -24,6 +24,7 @@ from typing import Optional
 import torch
 
 from ._base import QKANSolver, register
+from ._utils import check_ansatz
 
 try:
     import cudaq  # type: ignore
@@ -1179,6 +1180,14 @@ class CudaqSolver(QKANSolver):
     """NVIDIA CUDA-Q solver (registered as ``"cudaq"``)."""
 
     name = "cudaq"
+
+    def check(self, ansatz, c_dtype: torch.dtype, reps: int) -> None:
+        check_ansatz(
+            "cudaq",
+            ansatz,
+            ("pz_encoding", "pz", "rpz_encoding", "rpz", "real"),
+            "'pz_encoding', 'rpz_encoding' and 'real'",
+        )
 
     def __call__(
         self,
