@@ -533,8 +533,10 @@ class QKANLayer(nn.Module):
         )
         # Track whether mask is still the all-ones identity so the forward
         # hot path can skip the `* mask` multiplies. Flipped to False by
-        # ``prune_edge``; ``reset_parameters`` restores it to True and
-        # checkpoint loads recompute it from the loaded tensor.
+        # ``_zero_mask`` (``remove_edge``, ``remove_node``, ``prune_edge``)
+        # and by the periodic pruning of ``train_``; ``reset_parameters``
+        # restores it to True and checkpoint loads recompute it from the
+        # loaded tensor.
         self._mask_is_identity: bool = True
 
         # -- batchnorm --
@@ -656,6 +658,17 @@ class QKANLayer(nn.Module):
         if self.p_dim == 4:
             return t
         return t.view(self.out_dim, self.in_dim)
+
+    def _zero_mask(self, index) -> None:
+        """Zero the ``(O, I)`` mask at ``index`` and have the next forward
+        apply it: the forward stops skipping the mask and, in eval mode, the
+        weights it is folded into are folded again. CUDA graphs captured
+        before would replay the forward as it was, so they are made stale."""
+        self._as_oi(self.mask).data[index] = 0.0
+        self._mask_is_identity = False
+        if not self.training:
+            self.train(False)
+        invalidate_captured_graphs()
 
     def xavier_init(self):
         """Initialise theta and (optionally) preacts.
@@ -2834,11 +2847,6 @@ class QKAN(nn.Module):
 
         self.mask = mask  # for plot
 
-        for l in range(len(self.acts_scale) - 1):
-            for i in range(self.width[l + 1]):
-                if i not in active_neurons[l + 1]:
-                    self.remove_node(l + 1, i)
-
         model2 = QKAN(
             deepcopy(self.width),
             reps=self.reps,
@@ -2891,10 +2899,7 @@ class QKAN(nn.Module):
         for i in range(len(self.width) - 1):
             layer = self.layers[i]
             assert isinstance(layer, QKANLayer)
-            mask_2d = layer._as_oi(layer.mask)
-            new_2d = (self.edge_scores[i] > threshold).to(mask_2d.dtype) * mask_2d.data
-            layer.mask.data.copy_(new_2d.reshape(layer.mask.shape))
-            layer._mask_is_identity = False
+            layer._zero_mask(~(self.edge_scores[i] > threshold))
 
     def prune(self, node_th: float = 1e-2, edge_th: float = 3e-2):
         """
@@ -3005,9 +3010,10 @@ class QKAN(nn.Module):
             out_idx : int
                 Output node index
         """
-        if not isinstance(self.layers[layer_idx], QKAN):
-            return
-        self.layers[layer_idx].mask[out_idx, in_idx] = 0.0
+        # The QKAN layers come first; is_map appends layers without a mask.
+        layer = self.layers[range(self.depth)[layer_idx]]
+        assert isinstance(layer, QKANLayer)
+        layer._zero_mask((out_idx, in_idx))
 
     def remove_node(self, layer_idx, in_idx, mode="all"):
         """
@@ -3020,19 +3026,27 @@ class QKAN(nn.Module):
             in_idx : int
                 Input node index
             mode : str
-                Mode to remove. "all" or "up" or "down", default: "all"
+                Mode to remove. "all" or "up" or "down", default: "all".
+                "up" removes the outgoing activation functions, those of layer layer_idx.
+                "down" removes the incoming ones, those of layer layer_idx - 1.
+                The input nodes have no incoming ones and the output nodes no outgoing ones.
         """
+        # Node layer l lies between QKAN layers l - 1 and l.
+        layer_idx = range(self.depth + 1)[layer_idx]
+        # Checked here: an input node has no "down" edges to index, an output
+        # node no "up" ones.
+        in_idx = range(self.width[layer_idx])[in_idx]
         if mode == "down":
-            if not isinstance(self.layers[layer_idx - 1], QKAN):
-                return
-            self.layers[layer_idx - 1].mask[in_idx, :] = 0.0
+            if layer_idx > 0:
+                self.layers[layer_idx - 1]._zero_mask((in_idx, slice(None)))
         elif mode == "up":
-            if not isinstance(self.layers[layer_idx], QKAN):
-                return
-            self.layers[layer_idx].mask[:, in_idx] = 0.0
-        else:
+            if layer_idx < self.depth:
+                self.layers[layer_idx]._zero_mask((slice(None), in_idx))
+        elif mode == "all":
             self.remove_node(layer_idx, in_idx, mode="up")
             self.remove_node(layer_idx, in_idx, mode="down")
+        else:
+            raise ValueError(f'mode must be "all", "up" or "down", got {mode!r}')
 
     @staticmethod
     def clear_ckpts(folder="./model_ckpt"):
