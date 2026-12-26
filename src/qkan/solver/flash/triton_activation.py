@@ -25,6 +25,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .._utils import _first_order_only
+
 try:
     from .triton_activations import (
         SUPPORTED_KINDS,
@@ -77,7 +79,16 @@ class _TritonActivation(torch.autograd.Function):
         ctx: Any, grad_output: torch.Tensor
     ) -> tuple[torch.Tensor, None]:
         (x,) = ctx.saved_tensors
-        grad_x = triton_activation_backward(grad_output, x, ctx.kind)
+        (grad_x,) = _first_order_only(
+            (triton_activation_backward(grad_output, x, ctx.kind),),
+            # relu's gradient is grad_output where x > 0: constant in x.
+            (grad_output,) if ctx.kind == "relu" else (x, grad_output),
+            "TritonActivation (the base activation of solver='flash') has no "
+            "second derivatives, so its gradients cannot be differentiated; "
+            "use solver='exact' (or solver='te' for a loss on a derivative in "
+            "the layer input), or a torch.nn activation where this activation "
+            "is used on its own",
+        )
         return grad_x, None
 
 

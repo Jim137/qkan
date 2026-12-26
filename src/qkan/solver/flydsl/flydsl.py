@@ -16,12 +16,11 @@
 import torch
 
 from .._base import QKANSolver, register
-from .._utils import check_ansatz, check_c_dtype
+from .._utils import _first_order_only, check_ansatz, check_c_dtype
 
 try:
     from .flydsl_ops import (
         _FLYDSL_KERNELS_AVAILABLE,
-        _first_order_only,
         flydsl_backward,
         flydsl_forward,
     )

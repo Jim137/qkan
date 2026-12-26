@@ -1169,7 +1169,11 @@ class QKANLayer(nn.Module):
 
         if self._use_fused_epilogue and postacts.is_cuda:
             pb = self._pb_oi if use_pb else None
-            return QKANEpilogue.apply(postacts, eff_pw, pb, base_input, base_w)
+            # The copy of strided postacts is made here, once, so the backward
+            # reuses it: one made inside the Function would have no graph.
+            return QKANEpilogue.apply(
+                postacts.contiguous(), eff_pw, pb, base_input, base_w
+            )
         if use_pb:
             prod = (postacts + self._pb_oi) * eff_pw
         else:

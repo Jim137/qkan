@@ -19,6 +19,8 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from .._utils import _first_order_only
+
 try:
     from .cutile_activations import (
         _VALID_KINDS,
@@ -45,7 +47,16 @@ class _CuTileActivation(torch.autograd.Function):
     @staticmethod
     def backward(ctx: Any, grad_y: torch.Tensor) -> tuple[torch.Tensor | None, None]:
         (x,) = ctx.saved_tensors
-        grad_x = cutile_activation_backward(grad_y, x, ctx.kind, ctx.c_dtype)
+        (grad_x,) = _first_order_only(
+            (cutile_activation_backward(grad_y, x, ctx.kind, ctx.c_dtype),),
+            # relu's gradient is grad_y where x > 0: constant in x.
+            (grad_y,) if ctx.kind == "relu" else (x, grad_y),
+            "CuTileActivation (the base activation of solver='cutile') has no "
+            "second derivatives, so its gradients cannot be differentiated; "
+            "use solver='exact' (or solver='te' for a loss on a derivative in "
+            "the layer input), or a torch.nn activation where this activation "
+            "is used on its own",
+        )
         return grad_x, None
 
 
