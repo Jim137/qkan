@@ -172,11 +172,13 @@ You can find more examples in the [examples](https://jim137.github.io/qkan/examp
 - **`real`** can be faster/smaller, but may **hurt accuracy/convergence** on some workloads—only use if you validate it on your task.
 
 **Solver support**
-- `flash`, `cute`, `cutile`, `flydsl` and `cutn` implement the `pz`, `rpz` and `real` ansatzes, `mlx` and `te` also `mix`, and `qml` only `pz`.
+- `flash`, `cute`, `cutile`, `flydsl`, `cutn`, `qiskit` and `cudaq` implement the `pz`, `rpz` and `real` ansatzes, `mlx` and `te` also `mix`, and `qml` only `pz`.
   Building a model with an ansatz the solver has no kernel for raises `ValueError`: no other solver runs in its place.
   Use `solver="exact"` for `px` (with `preact_trainable=True`), `mix` and custom ansatzes.
 - `flash`, `cute`, `cutile`, `flydsl` and `mlx` compute in float32, and a double-precision `c_dtype` raises `ValueError` when the model is built.
   For double precision use `solver="exact"` with `c_dtype=torch.complex128` and `p_dtype=torch.float64`.
+- `te` computes in `p_dtype` and does not use `c_dtype`: a `c_dtype` of another precision raises `ValueError`, so leave it unset and choose the precision with `p_dtype`.
+- `qml`, `qiskit` and `cudaq` measure `<Z>`, which is `fast_measure=False`: the default `fast_measure=True` raises `ValueError` when the model is built.
 
 See [#8](https://github.com/Jim137/qkan/issues/8) for more discussion on solver choices and tradeoffs.
 

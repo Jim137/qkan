@@ -60,7 +60,7 @@ OTHER_SOLVERS = (
     "qml",
 )
 # Those with kernels for a fixed list of ansatzes, checked by check_ansatz.
-KERNEL_SOLVERS = ("flash", "cute", "cutile", "flydsl", "mlx", "cutn", "tn", "te")
+KERNEL_SOLVERS = tuple(s for s in OTHER_SOLVERS if s not in ("exact", "qml"))
 REFUSED_DTYPES = (torch.bfloat16, torch.float16, torch.float8_e4m3fn)
 ACCEPTED_DTYPES = (torch.complex64, torch.float32, torch.complex128, torch.float64)
 

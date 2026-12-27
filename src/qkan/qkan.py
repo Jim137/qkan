@@ -50,12 +50,7 @@ from .solver import (
     qml_solver,
 )
 from .solver._activation import rematch_base_activation
-from .solver.cuqml import (
-    MULTI_QUBIT_ANSATZES,
-    check_fast_measure,
-    check_n_qubits,
-    theta_width,
-)
+from .solver.cuqml import MULTI_QUBIT_ANSATZES, check_n_qubits, theta_width
 from .solver.te import fourier_layer
 
 
@@ -120,27 +115,62 @@ def _checked_c_dtype(solver, ansatz, c_dtype, reps: int, preact_trainable: bool)
     return c_dtype
 
 
-def _check_te_options(
-    solver, fast_measure: bool, preact_trainable: bool, preact_init: bool
+def _check_solver_options(
+    solver,
+    fast_measure: bool,
+    preact_trainable: bool,
+    preact_init: bool,
+    c_dtype,
+    p_dtype: torch.dtype,
 ) -> None:
-    """solver="te" rewrites each edge as a Fourier series, which is exact only
-    for unit preact weights and the |a|^2 - |b|^2 measurement. Run with
+    """Raise ``ValueError`` for a measurement, pre-activations or a precision
+    that ``solver`` cannot honour.
+
+    qml, qiskit, cudaq and cuqml measure <Z> on the circuit, which is
+    ``fast_measure=False``. solver="te" rewrites each edge as a Fourier
+    series, which is exact only for unit preact weights and the |a|^2 - |b|^2
+    measurement, and computes in ``p_dtype``: a ``c_dtype`` that was passed
+    (None here if it was not) has to name that precision. Run with
     ``_checked_c_dtype``, before anything is built, reseeded or switched.
-    Also where solver="cuqml" refuses the fast measurement."""
-    if solver == "cuqml":
-        check_fast_measure(fast_measure)
+    """
+    if solver in ("qml", "qiskit", "cudaq", "cuqml") and fast_measure:
+        raise ValueError(
+            f"solver={solver!r} measures <Z> on the circuit, which is what "
+            "fast_measure=False computes: build the model with fast_measure=False"
+        )
     if solver == "te" and (fast_measure or preact_trainable or preact_init):
         raise ValueError(
             "solver='te' needs fast_measure=False, preact_trainable=False and "
             "preact_init=False"
         )
+    real = {torch.complex64: torch.float32, torch.complex128: torch.float64}
+    if solver == "te" and c_dtype is not None and real.get(c_dtype, c_dtype) != p_dtype:
+        # Also reached from set_solver, and from refine() and pruning when
+        # the model was cast after it was built: hence the second half.
+        raise ValueError(
+            f"solver='te' computes in p_dtype={p_dtype} and does not use "
+            f"c_dtype: c_dtype={c_dtype} names another precision. Build the "
+            "model without c_dtype or choose the precision with p_dtype; on "
+            "a model that is already built, call model.set_solver('te', "
+            f"c_dtype={p_dtype}) (layer.set_solver for a single layer)."
+        )
 
 
-def _checked_switch_c_dtype(solver, ansatz, kept, c_dtype, reps, preact_trainable):
-    """``_checked_c_dtype`` for set_solver, where ``c_dtype=None`` keeps ``kept``."""
+def _checked_switch_c_dtype(module, solver, kept, c_dtype):
+    """``_checked_c_dtype`` and ``_check_solver_options`` for set_solver of
+    ``module``, a layer or a model, where ``c_dtype=None`` keeps ``kept``."""
+    request = kept if c_dtype is None else c_dtype
     try:
-        return _checked_c_dtype(
-            solver, ansatz, kept if c_dtype is None else c_dtype, reps, preact_trainable
+        stored = _checked_c_dtype(
+            solver, module.ansatz, request, module.reps, module.preact_trainable
+        )
+        _check_solver_options(
+            solver,
+            module.fast_measure,
+            module.preact_trainable,
+            module.preact_init,
+            request,
+            module.p_dtype,
         )
     except ValueError as error:
         if c_dtype is not None or "c_dtype" not in str(error):
@@ -149,6 +179,7 @@ def _checked_switch_c_dtype(solver, ansatz, kept, c_dtype, reps, preact_trainabl
             f"{error} set_solver keeps the c_dtype unless one is passed: "
             "set_solver(solver, c_dtype=...)."
         ) from None
+    return stored
 
 
 def _check_added_reps(ansatz, preact_trainable: bool) -> None:
@@ -264,6 +295,8 @@ class QKANLayer(nn.Module):
         fast_measure : bool
             Enable to use fast measurement in exact solver. Which would be quantum-inspired method.
             When False, the exact solver simulates the exact measurement process of quantum circuit.
+            ``"qml"``, ``"qiskit"``, ``"cudaq"`` and ``"cuqml"`` measure <Z> and raise
+            ``ValueError`` unless it is False.
         c_dtype : torch.dtype, optional
             Compute dtype for quantum simulation. Supported values:
 
@@ -278,6 +311,8 @@ class QKANLayer(nn.Module):
             ``torch.float32`` / ``torch.float64`` mean ``torch.complex64`` /
             ``torch.complex128``. For double precision use ``solver="exact"``
             with ``torch.complex128`` and ``p_dtype=torch.float64``.
+            ``solver="te"`` computes in ``p_dtype`` and does not use
+            ``c_dtype``: one of another precision raises ``ValueError``.
         p_dtype : torch.dtype
             Parameter dtype (``torch.float32`` or ``torch.bfloat16``).
             Use ``torch.bfloat16`` with bf16/fp8 ``c_dtype`` for full mixed-precision pipeline.
@@ -341,7 +376,14 @@ class QKANLayer(nn.Module):
             raise ValueError(f"p_dim must be 2 or 4, got {p_dim}")
         self._c_dtype_request = c_dtype  # as given: set_solver resolves it again
         c_dtype = _checked_c_dtype(solver, ansatz, c_dtype, reps, preact_trainable)
-        _check_te_options(solver, fast_measure, preact_trainable, preact_init)
+        _check_solver_options(
+            solver,
+            fast_measure,
+            preact_trainable,
+            preact_init,
+            self._c_dtype_request,
+            p_dtype,
+        )
         self.p_dim: Literal[2, 4] = p_dim
         self.solver_kwargs = solver_kwargs or {}
         # Activation checkpointing for the rep loop (exact solver only).
@@ -535,8 +577,10 @@ class QKANLayer(nn.Module):
         )
         # Track whether mask is still the all-ones identity so the forward
         # hot path can skip the `* mask` multiplies. Flipped to False by
-        # ``prune_edge``; ``reset_parameters`` restores it to True and
-        # checkpoint loads recompute it from the loaded tensor.
+        # ``_zero_mask`` (``remove_edge``, ``remove_node``, ``prune_edge``)
+        # and by the periodic pruning of ``train_``; ``reset_parameters``
+        # restores it to True and checkpoint loads recompute it from the
+        # loaded tensor.
         self._mask_is_identity: bool = True
 
         # -- batchnorm --
@@ -658,6 +702,17 @@ class QKANLayer(nn.Module):
         if self.p_dim == 4:
             return t
         return t.view(self.out_dim, self.in_dim)
+
+    def _zero_mask(self, index) -> None:
+        """Zero the ``(O, I)`` mask at ``index`` and have the next forward
+        apply it: the forward stops skipping the mask and, in eval mode, the
+        weights it is folded into are folded again. CUDA graphs captured
+        before would replay the forward as it was, so they are made stale."""
+        self._as_oi(self.mask).data[index] = 0.0
+        self._mask_is_identity = False
+        if not self.training:
+            self.train(False)
+        invalidate_captured_graphs()
 
     def xavier_init(self):
         """Initialise theta and (optionally) preacts.
@@ -932,10 +987,12 @@ class QKANLayer(nn.Module):
         Raises, leaving the layer as it was: ``ValueError`` if the solver has
         no kernel for the layer's ansatz, depth or ``c_dtype``, if no
         ``c_dtype`` was ever asked for and its default differs between the
-        two solvers (``"real"`` onto or off ``"cuqml"``), if ``"te"``
-        is asked of a layer with ``fast_measure=True``,
-        ``preact_trainable=True``, ``preact_init=True`` or preact weights
-        other than 1, or if one of the old and the new solver is a callable
+        two solvers (``"real"`` onto or off ``"cuqml"``), if ``"qml"``,
+        ``"qiskit"``, ``"cudaq"`` or ``"cuqml"`` is asked of a layer with
+        ``fast_measure=True``, if ``"te"`` is asked of a layer with
+        ``fast_measure=True``, ``preact_trainable=True``, ``preact_init=True``,
+        preact weights other than 1 or a ``c_dtype`` of another precision
+        than ``p_dtype``, or if one of the old and the new solver is a callable
         and the other a name (a callable reads theta in the layout of
         ``theta_size``, so this holds unless the ansatz is a callable too);
         ``ImportError`` if the solver's backend is not installed.
@@ -957,12 +1014,7 @@ class QKANLayer(nn.Module):
             )
         # A layer pickled before set_solver existed has no request.
         kept = getattr(self, "_c_dtype_request", self.c_dtype)
-        stored = _checked_switch_c_dtype(
-            solver, self.ansatz, kept, c_dtype, self.reps, self.preact_trainable
-        )
-        _check_te_options(
-            solver, self.fast_measure, self.preact_trainable, self.preact_init
-        )
+        stored = _checked_switch_c_dtype(self, solver, kept, c_dtype)
         self._check_te_preacts(self.preacts_weight, solver)
         request = kept if c_dtype is None else c_dtype
         old, new = (_default_c_dtype(s, self.ansatz) for s in (self.solver, solver))
@@ -1014,7 +1066,7 @@ class QKANLayer(nn.Module):
                 for i in range(self.in_dim):
                     postacts[:, j, i] = qml_solver(
                         x=x[:, i],
-                        theta=theta_v[i, j],
+                        theta=theta_v[j, i],
                         reps=self.reps,
                         device=self.device,
                         qml_device=self.qml_device,
@@ -1266,26 +1318,7 @@ class QKANLayer(nn.Module):
         pw_solver_v = self._preacts_w_natural()
         pb_solver_v = self._preacts_b_natural()
         if self.solver == "qml":
-            postacts = torch.cat(
-                [
-                    torch.stack(
-                        [
-                            qml_solver(
-                                x=x[:, i],
-                                theta=theta_v[i, j],
-                                reps=self.reps,
-                                device=self.device,
-                                qml_device=self.qml_device,
-                            )
-                            for i in range(self.in_dim)
-                        ],
-                    )
-                    .unsqueeze(-1)
-                    .permute(1, 2, 0)
-                    for j in range(self.out_dim)
-                ],
-                dim=1,
-            ).to(self.p_dtype)
+            postacts = self._run_solver(x, theta_v, pw_solver_v, pb_solver_v)
         elif isinstance(self.solver, str) and self.solver in get_registry():
             postacts = get_solver(self.solver)(
                 x,
@@ -1341,6 +1374,7 @@ class QKANLayer(nn.Module):
             ba_trainable=self.ba_trainable,
             is_batchnorm=self.is_batchnorm,
             c_dtype=getattr(self, "_c_dtype_request", self.c_dtype),
+            p_dtype=self.p_dtype,
             fast_measure=self.fast_measure,
             seed=self.seed,
             p_dim=self.p_dim,
@@ -1545,6 +1579,8 @@ class QKAN(nn.Module):
             fast_measure : bool
                 Enable to use fast measurement in exact solver. Which would be quantum-inspired method.
                 When False, the exact solver simulates the exact measurement process of quantum circuit.
+                ``"qml"``, ``"qiskit"``, ``"cudaq"`` and ``"cuqml"`` measure <Z> and raise
+                ``ValueError`` unless it is False.
             p_dtype : torch.dtype
                 Parameter dtype (``torch.float32`` or ``torch.bfloat16``).
                 Use ``torch.bfloat16`` with bf16/fp8 ``c_dtype`` for full mixed-precision pipeline.
@@ -1562,6 +1598,8 @@ class QKAN(nn.Module):
                 ``torch.float32`` / ``torch.float64`` mean ``torch.complex64`` /
                 ``torch.complex128``. For double precision use ``solver="exact"``
                 with ``torch.complex128`` and ``p_dtype=torch.float64``.
+                ``solver="te"`` computes in ``p_dtype`` and does not use
+                ``c_dtype``: one of another precision raises ``ValueError``.
             seed : Any
                 Random seed, default: None
             n_qubits : int
@@ -1572,7 +1610,9 @@ class QKAN(nn.Module):
         super(QKAN, self).__init__()
         check_n_qubits(solver, ansatz, n_qubits)
         _checked_c_dtype(solver, ansatz, c_dtype, reps, preact_trainable)
-        _check_te_options(solver, fast_measure, preact_trainable, preact_init)
+        _check_solver_options(
+            solver, fast_measure, preact_trainable, preact_init, c_dtype, p_dtype
+        )
 
         if seed is not None:
             torch.manual_seed(seed)
@@ -1690,12 +1730,7 @@ class QKAN(nn.Module):
         it was.
         """
         # Everything that can refuse comes first.
-        _checked_switch_c_dtype(
-            solver, self.ansatz, self.c_dtype, c_dtype, self.reps, self.preact_trainable
-        )
-        _check_te_options(
-            solver, self.fast_measure, self.preact_trainable, self.preact_init
-        )
+        _checked_switch_c_dtype(self, solver, self.c_dtype, c_dtype)
         layers = [m for m in self.layers.modules() if isinstance(m, QKANLayer)]
         checked = [layer._checked_switch(solver, c_dtype) for layer in layers]
         # Keyed by the module it replaces, so the layers go on sharing the
@@ -1715,9 +1750,18 @@ class QKAN(nn.Module):
 
     def _check_layers_follow(self) -> None:
         """refine() and pruning rebuild from the model's own solver and
-        c_dtype: refuse when a layer was switched on its own."""
+        c_dtype: refuse when a layer was switched on its own, or when the
+        solver no longer takes the model's options (a te model that was cast)."""
         c_dtype = _checked_c_dtype(
             self.solver, self.ansatz, self.c_dtype, self.reps, self.preact_trainable
+        )
+        _check_solver_options(
+            self.solver,
+            self.fast_measure,
+            self.preact_trainable,
+            self.preact_init,
+            self.c_dtype,
+            self.p_dtype,
         )
         for i, layer in enumerate(self.layers):
             if isinstance(layer, QKANLayer) and (
@@ -2907,11 +2951,6 @@ class QKAN(nn.Module):
 
         self.mask = mask  # for plot
 
-        for l in range(len(self.acts_scale) - 1):
-            for i in range(self.width[l + 1]):
-                if i not in active_neurons[l + 1]:
-                    self.remove_node(l + 1, i)
-
         model2 = QKAN(
             deepcopy(self.width),
             reps=self.reps,
@@ -2931,6 +2970,7 @@ class QKAN(nn.Module):
             fast_measure=self.fast_measure,
             save_act=self.save_act,
             c_dtype=self.c_dtype,
+            p_dtype=self.p_dtype,
             seed=self.seed,
             p_dim=self.p_dim,
             n_qubits=self.n_qubits,
@@ -2964,10 +3004,7 @@ class QKAN(nn.Module):
         for i in range(len(self.width) - 1):
             layer = self.layers[i]
             assert isinstance(layer, QKANLayer)
-            mask_2d = layer._as_oi(layer.mask)
-            new_2d = (self.edge_scores[i] > threshold).to(mask_2d.dtype) * mask_2d.data
-            layer.mask.data.copy_(new_2d.reshape(layer.mask.shape))
-            layer._mask_is_identity = False
+            layer._zero_mask(~(self.edge_scores[i] > threshold))
 
     def prune(self, node_th: float = 1e-2, edge_th: float = 3e-2):
         """
@@ -3047,6 +3084,7 @@ class QKAN(nn.Module):
             fast_measure=self.fast_measure,
             save_act=self.save_act,
             c_dtype=self.c_dtype,
+            p_dtype=self.p_dtype,
             seed=self.seed,
             p_dim=self.p_dim,
             n_qubits=self.n_qubits,
@@ -3078,9 +3116,10 @@ class QKAN(nn.Module):
             out_idx : int
                 Output node index
         """
-        if not isinstance(self.layers[layer_idx], QKAN):
-            return
-        self.layers[layer_idx].mask[out_idx, in_idx] = 0.0
+        # The QKAN layers come first; is_map appends layers without a mask.
+        layer = self.layers[range(self.depth)[layer_idx]]
+        assert isinstance(layer, QKANLayer)
+        layer._zero_mask((out_idx, in_idx))
 
     def remove_node(self, layer_idx, in_idx, mode="all"):
         """
@@ -3093,19 +3132,27 @@ class QKAN(nn.Module):
             in_idx : int
                 Input node index
             mode : str
-                Mode to remove. "all" or "up" or "down", default: "all"
+                Mode to remove. "all" or "up" or "down", default: "all".
+                "up" removes the outgoing activation functions, those of layer layer_idx.
+                "down" removes the incoming ones, those of layer layer_idx - 1.
+                The input nodes have no incoming ones and the output nodes no outgoing ones.
         """
+        # Node layer l lies between QKAN layers l - 1 and l.
+        layer_idx = range(self.depth + 1)[layer_idx]
+        # Checked here: an input node has no "down" edges to index, an output
+        # node no "up" ones.
+        in_idx = range(self.width[layer_idx])[in_idx]
         if mode == "down":
-            if not isinstance(self.layers[layer_idx - 1], QKAN):
-                return
-            self.layers[layer_idx - 1].mask[in_idx, :] = 0.0
+            if layer_idx > 0:
+                self.layers[layer_idx - 1]._zero_mask((in_idx, slice(None)))
         elif mode == "up":
-            if not isinstance(self.layers[layer_idx], QKAN):
-                return
-            self.layers[layer_idx].mask[:, in_idx] = 0.0
-        else:
+            if layer_idx < self.depth:
+                self.layers[layer_idx]._zero_mask((slice(None), in_idx))
+        elif mode == "all":
             self.remove_node(layer_idx, in_idx, mode="up")
             self.remove_node(layer_idx, in_idx, mode="down")
+        else:
+            raise ValueError(f'mode must be "all", "up" or "down", got {mode!r}')
 
     @staticmethod
     def clear_ckpts(folder="./model_ckpt"):

@@ -24,6 +24,7 @@ from typing import Any, Callable, Optional
 import torch
 
 from ._base import QKANSolver, register
+from ._utils import check_ansatz
 
 try:
     from qiskit import QuantumCircuit  # type: ignore
@@ -1176,6 +1177,14 @@ class QiskitSolver(QKANSolver):
     """Qiskit Runtime solver (registered as ``"qiskit"``)."""
 
     name = "qiskit"
+
+    def check(self, ansatz, c_dtype: torch.dtype, reps: int) -> None:
+        check_ansatz(
+            "qiskit",
+            ansatz,
+            ("pz_encoding", "pz", "rpz_encoding", "rpz", "real"),
+            "'pz_encoding', 'rpz_encoding' and 'real'",
+        )
 
     def __call__(
         self,

@@ -350,7 +350,7 @@ def test_qml_refuses_trainable_preacts():
 
 @pytest.mark.parametrize("ansatz", ["pz_encoding", "pz"])
 def test_qml_pz_layer_still_builds(ansatz):
-    layer = build(solver="qml", ansatz=ansatz)
+    layer = build(solver="qml", ansatz=ansatz, fast_measure=False)
     assert layer.theta.shape == (OUT_DIM, IN_DIM, REPS + 1, 2)
 
 

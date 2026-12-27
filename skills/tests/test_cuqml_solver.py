@@ -1087,6 +1087,34 @@ def test_pruning_keeps_n_qubits(fp32, ansatz, n):
     close(edges(subset, hidden[:, [1, 3]]), kept, 1e-6)
 
 
+def test_a_removed_edge_stays_removed_in_float64(fp64):
+    """remove_edge on a multi-qubit layer: the edge adds nothing and its theta
+    gets no gradient. Pruning rebuilds the model in float64 without the edge."""
+    ansatz, n = "hea", 3
+    model = make_model(ansatz, n, precision=FP64, save_act=True)
+    x = data(3, FP64, batch=16)
+    first = model.layers[0]
+    whole = first.forward_no_sum(x)
+    model.remove_edge(0, in_idx=1, out_idx=2)
+
+    edges = first.forward_no_sum(x)
+    kept = torch.ones(4, 3, dtype=torch.bool, device="cuda")
+    kept[2, 1] = False
+    assert edges[:, 2, 1].abs().max() == 0 and whole[:, 2, 1].abs().max() > 0
+    close(edges[:, kept], whole[:, kept], FP64.atol)
+    close(first(x), edges.sum(2), FP64.atol)
+
+    # model(x) also records what pruning reads.
+    (grad,) = torch.autograd.grad(weighted(model(x)), first.theta)
+    grad = grad.reshape(first._theta_natural().shape).abs().amax((2, 3))
+    assert grad[2, 1] == 0 and grad[kept].min() > 0
+
+    pruned = model.prune_input(active_inputs=[0, 1])
+    assert_multi_qubit(pruned, ansatz, n, 2, [2, 4, 2])
+    assert {p.dtype for p in pruned.parameters()} == {torch.float64}
+    close(pruned.layers[0].forward_no_sum(x[:, [0, 1]]), edges[:, :, [0, 1]], FP64.atol)
+
+
 @pytest.mark.parametrize(
     "ansatz, n", [("strongly_entangling", 3), ("real_amplitudes", 4)]
 )

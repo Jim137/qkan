@@ -128,7 +128,7 @@ def check_n_qubits(solver, ansatz, n_qubits) -> None:
         )
 
 
-def check_fast_measure(fast_measure) -> None:
+def _check_fast_measure(fast_measure) -> None:
     """Raise ``ValueError`` for the fast measurement, which the solver does
     not compute."""
     if fast_measure:
@@ -343,7 +343,7 @@ def cuqml_solver(
     n = kwargs.get("n_qubits", 1)
     _check_cuqml(ansatz, c_dtype, reps)
     check_n_qubits("cuqml", ansatz, n)
-    check_fast_measure(kwargs.get("fast_measure", False))
+    _check_fast_measure(kwargs.get("fast_measure", False))
     if not (x.is_cuda and theta.is_cuda):
         single = ansatz not in MULTI_QUBIT_ANSATZES
         raise ValueError(

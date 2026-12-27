@@ -224,6 +224,31 @@ REFUSED = {
         ("te",),
         "solver='te' needs fast_measure=False",
     ),
+    "qiskit without a circuit": (
+        dict(ansatz="mix", fast_measure=False),
+        ("qiskit",),
+        "solver='qiskit' has no kernel for ansatz 'mix':",
+    ),
+    "cudaq without a circuit": (
+        dict(ansatz="mix", fast_measure=False),
+        ("cudaq",),
+        "solver='cudaq' has no kernel for ansatz 'mix':",
+    ),
+    "qml with the fast measurement": (
+        {},
+        ("qml",),
+        "solver='qml' measures <Z>.*build the model with fast_measure=False",
+    ),
+    "qiskit with the fast measurement": (
+        {},
+        ("qiskit",),
+        "solver='qiskit' measures <Z>.*build the model with fast_measure=False",
+    ),
+    "cudaq with the fast measurement": (
+        {},
+        ("cudaq",),
+        "solver='cudaq' measures <Z>.*build the model with fast_measure=False",
+    ),
 }
 
 
@@ -287,7 +312,7 @@ def test_the_check_comes_before_the_backend():
 
 
 def test_frozen_preacts_can_go_to_qml():
-    layer = QKANLayer(3, 3, solver="exact")
+    layer = QKANLayer(3, 3, solver="exact", fast_measure=False)
     layer.set_solver("qml")
     assert layer.solver == "qml" and layer._solver_fn is None
 
