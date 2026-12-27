@@ -47,12 +47,23 @@ def autocast_dtype(dtype: torch.dtype) -> torch.dtype:
     return torch.get_autocast_gpu_dtype()
 
 
+# The circuits on n_qubits qubits, which only solver="cuqml" simulates.
+MULTI_QUBIT_ANSATZES = (
+    "hea",
+    "hea_exp",
+    "strongly_entangling",
+    "real_amplitudes",
+    "ising",
+)
+
+
 def check_ansatz(solver: str, ansatz, supported, names: str) -> None:
     """Raise ``ValueError`` if ``solver`` has no kernel for ``ansatz``."""
     if not isinstance(ansatz, str) or ansatz not in supported:
+        other = "cuqml" if ansatz in MULTI_QUBIT_ANSATZES else "exact"
         raise ValueError(
             f"solver={solver!r} has no kernel for ansatz {ansatz!r}: it implements "
-            f"{names}. Use solver='exact' for this ansatz."
+            f"{names}. Use solver={other!r} for this ansatz."
         )
 
 

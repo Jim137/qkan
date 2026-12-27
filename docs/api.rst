@@ -27,6 +27,12 @@ CUDA-Q Solver
 .. autofunction:: qkan.solver.cudaq_solver
    :no-index:
 
+CuQML Solver
+~~~~~~~~~~~~
+
+.. autofunction:: qkan.solver.cuqml_solver
+   :no-index:
+
 Error Mitigation
 ~~~~~~~~~~~~~~~~
 

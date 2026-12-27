@@ -27,12 +27,14 @@ Each solver is implemented in its own module:
 - qml: PennyLane quantum circuits
 - qiskit: IBM Quantum backends via Qiskit Runtime
 - cudaq: NVIDIA CUDA-Q backends (GPU-accelerated simulation or QPU)
+- cuqml: CuQML batched state vectors on CUDA-Q, with multi-qubit ansatzes
 - te: the whole layer as one Fourier-feature GEMM (NVFP4/FP8 via Transformer Engine)
 """
 
 from ._activation import make_base_activation
 from ._base import QKANSolver, get_registry, get_solver, register
 from .cudaq import cudaq_solver
+from .cuqml import _CUQML_AVAILABLE, cuqml_solver
 from .cute import _CUTE_AVAILABLE, cute_exact_solver
 from .cutile import _CUTILE_AVAILABLE, cutile_flash_exact_solver
 from .cutn import cutn_solver
@@ -58,6 +60,7 @@ from .qml import qml_solver
 from .te import fourier_layer
 
 __all__ = [
+    "_CUQML_AVAILABLE",
     "_CUTE_AVAILABLE",
     "_CUTILE_AVAILABLE",
     "_FLASH_AVAILABLE",
@@ -69,6 +72,7 @@ __all__ = [
     "best_qubits",
     "best_subgraph",
     "cudaq_solver",
+    "cuqml_solver",
     "cute_exact_solver",
     "cutile_flash_exact_solver",
     "cutn_solver",
