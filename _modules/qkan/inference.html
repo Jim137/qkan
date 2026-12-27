@@ -504,7 +504,8 @@
     <span class="k">if</span> <span class="n">epoch</span> <span class="o">!=</span> <span class="n">_kernel_epoch</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
             <span class="s2">"this graph was captured before a solver was switched "</span>
-            <span class="s2">"(set_solver) and would replay the old kernels: capture again"</span>
+            <span class="s2">"(set_solver) or edges were removed (remove_edge, remove_node, "</span>
+            <span class="s2">"prune_edge) and would replay the old kernels: capture again"</span>
         <span class="p">)</span>
 
 
@@ -512,8 +513,10 @@
 <span class="w">    </span><span class="sd">"""Mark every graph captured so far as stale.</span>
 
 <span class="sd">    For a change to what a module's forward launches, as opposed to the values</span>
-<span class="sd">    it reads: ``QKANLayer.set_solver`` calls it. A ``CompiledInference``</span>
-<span class="sd">    captures again on its next call; the callables of</span>
+<span class="sd">    it reads: ``QKANLayer.set_solver`` calls it, and so does the removal of</span>
+<span class="sd">    edges (``remove_edge``, ``remove_node``, ``prune_edge``), after which the</span>
+<span class="sd">    forward multiplies by the mask or reads newly folded weights. A</span>
+<span class="sd">    ``CompiledInference`` captures again on its next call; the callables of</span>
 <span class="sd">    ``make_graphed_inference`` and ``make_graphed_train_step`` raise.</span>
 <span class="sd">    """</span>
     <span class="k">global</span> <span class="n">_kernel_epoch</span>

@@ -1102,7 +1102,10 @@ if the attribution score of an edge is below the threshold, it is considered dea
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>layer_idx</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Layer index</p></li>
 <li><p><strong>in_idx</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Input node index</p></li>
-<li><p><strong>mode</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Mode to remove. “all” or “up” or “down”, default: “all”</p></li>
+<li><p><strong>mode</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Mode to remove. “all” or “up” or “down”, default: “all”.
+“up” removes the outgoing activation functions, those of layer layer_idx.
+“down” removes the incoming ones, those of layer layer_idx - 1.
+The input nodes have no incoming ones and the output nodes no outgoing ones.</p></li>
 </ul>
 </dd>
 </dl>

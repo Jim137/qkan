@@ -617,8 +617,10 @@
         <span class="p">)</span>
         <span class="c1"># Track whether mask is still the all-ones identity so the forward</span>
         <span class="c1"># hot path can skip the `* mask` multiplies. Flipped to False by</span>
-        <span class="c1"># ``prune_edge``; ``reset_parameters`` restores it to True and</span>
-        <span class="c1"># checkpoint loads recompute it from the loaded tensor.</span>
+        <span class="c1"># ``_zero_mask`` (``remove_edge``, ``remove_node``, ``prune_edge``)</span>
+        <span class="c1"># and by the periodic pruning of ``train_``; ``reset_parameters``</span>
+        <span class="c1"># restores it to True and checkpoint loads recompute it from the</span>
+        <span class="c1"># loaded tensor.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mask_is_identity</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
 
         <span class="c1"># -- batchnorm --</span>
@@ -741,6 +743,17 @@
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">p_dim</span> <span class="o">==</span> <span class="mi">4</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">t</span>
         <span class="k">return</span> <span class="n">t</span><span class="o">.</span><span class="n">view</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">out_dim</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">in_dim</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_zero_mask</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">index</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Zero the ``(O, I)`` mask at ``index`` and have the next forward</span>
+<span class="sd">        apply it: the forward stops skipping the mask and, in eval mode, the</span>
+<span class="sd">        weights it is folded into are folded again. CUDA graphs captured</span>
+<span class="sd">        before would replay the forward as it was, so they are made stale."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">mask</span><span class="p">)</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="mf">0.0</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_mask_is_identity</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">training</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">train</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+        <span class="n">invalidate_captured_graphs</span><span class="p">()</span>
 
 <div class="viewcode-block" id="QKANLayer.xavier_init">
 <a class="viewcode-back" href="../../api.html#qkan.QKANLayer.xavier_init">[docs]</a>
@@ -2990,11 +3003,6 @@
 
         <span class="bp">self</span><span class="o">.</span><span class="n">mask</span> <span class="o">=</span> <span class="n">mask</span>  <span class="c1"># for plot</span>
 
-        <span class="k">for</span> <span class="n">l</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">acts_scale</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">):</span>
-            <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">width</span><span class="p">[</span><span class="n">l</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]):</span>
-                <span class="k">if</span> <span class="n">i</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">active_neurons</span><span class="p">[</span><span class="n">l</span> <span class="o">+</span> <span class="mi">1</span><span class="p">]:</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">remove_node</span><span class="p">(</span><span class="n">l</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">i</span><span class="p">)</span>
-
         <span class="n">model2</span> <span class="o">=</span> <span class="n">QKAN</span><span class="p">(</span>
             <span class="n">deepcopy</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">width</span><span class="p">),</span>
             <span class="n">reps</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">reps</span><span class="p">,</span>
@@ -3050,10 +3058,7 @@
         <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">width</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">):</span>
             <span class="n">layer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
             <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">)</span>
-            <span class="n">mask_2d</span> <span class="o">=</span> <span class="n">layer</span><span class="o">.</span><span class="n">_as_oi</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">mask</span><span class="p">)</span>
-            <span class="n">new_2d</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">edge_scores</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">&gt;</span> <span class="n">threshold</span><span class="p">)</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">mask_2d</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span> <span class="o">*</span> <span class="n">mask_2d</span><span class="o">.</span><span class="n">data</span>
-            <span class="n">layer</span><span class="o">.</span><span class="n">mask</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">new_2d</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">mask</span><span class="o">.</span><span class="n">shape</span><span class="p">))</span>
-            <span class="n">layer</span><span class="o">.</span><span class="n">_mask_is_identity</span> <span class="o">=</span> <span class="kc">False</span></div>
+            <span class="n">layer</span><span class="o">.</span><span class="n">_zero_mask</span><span class="p">(</span><span class="o">~</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">edge_scores</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">&gt;</span> <span class="n">threshold</span><span class="p">))</span></div>
 
 
 <div class="viewcode-block" id="QKAN.prune">
@@ -3173,9 +3178,10 @@
 <span class="sd">            out_idx : int</span>
 <span class="sd">                Output node index</span>
 <span class="sd">        """</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">layer_idx</span><span class="p">],</span> <span class="n">QKAN</span><span class="p">):</span>
-            <span class="k">return</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">layer_idx</span><span class="p">]</span><span class="o">.</span><span class="n">mask</span><span class="p">[</span><span class="n">out_idx</span><span class="p">,</span> <span class="n">in_idx</span><span class="p">]</span> <span class="o">=</span> <span class="mf">0.0</span></div>
+        <span class="c1"># The QKAN layers come first; is_map appends layers without a mask.</span>
+        <span class="n">layer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">depth</span><span class="p">)[</span><span class="n">layer_idx</span><span class="p">]]</span>
+        <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">QKANLayer</span><span class="p">)</span>
+        <span class="n">layer</span><span class="o">.</span><span class="n">_zero_mask</span><span class="p">((</span><span class="n">out_idx</span><span class="p">,</span> <span class="n">in_idx</span><span class="p">))</span></div>
 
 
 <div class="viewcode-block" id="QKAN.remove_node">
@@ -3191,19 +3197,27 @@
 <span class="sd">            in_idx : int</span>
 <span class="sd">                Input node index</span>
 <span class="sd">            mode : str</span>
-<span class="sd">                Mode to remove. "all" or "up" or "down", default: "all"</span>
+<span class="sd">                Mode to remove. "all" or "up" or "down", default: "all".</span>
+<span class="sd">                "up" removes the outgoing activation functions, those of layer layer_idx.</span>
+<span class="sd">                "down" removes the incoming ones, those of layer layer_idx - 1.</span>
+<span class="sd">                The input nodes have no incoming ones and the output nodes no outgoing ones.</span>
 <span class="sd">        """</span>
+        <span class="c1"># Node layer l lies between QKAN layers l - 1 and l.</span>
+        <span class="n">layer_idx</span> <span class="o">=</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">depth</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)[</span><span class="n">layer_idx</span><span class="p">]</span>
+        <span class="c1"># Checked here: an input node has no "down" edges to index, an output</span>
+        <span class="c1"># node no "up" ones.</span>
+        <span class="n">in_idx</span> <span class="o">=</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">width</span><span class="p">[</span><span class="n">layer_idx</span><span class="p">])[</span><span class="n">in_idx</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"down"</span><span class="p">:</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">layer_idx</span> <span class="o">-</span> <span class="mi">1</span><span class="p">],</span> <span class="n">QKAN</span><span class="p">):</span>
-                <span class="k">return</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">layer_idx</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">mask</span><span class="p">[</span><span class="n">in_idx</span><span class="p">,</span> <span class="p">:]</span> <span class="o">=</span> <span class="mf">0.0</span>
+            <span class="k">if</span> <span class="n">layer_idx</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">layer_idx</span> <span class="o">-</span> <span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">_zero_mask</span><span class="p">((</span><span class="n">in_idx</span><span class="p">,</span> <span class="nb">slice</span><span class="p">(</span><span class="kc">None</span><span class="p">)))</span>
         <span class="k">elif</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"up"</span><span class="p">:</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">layer_idx</span><span class="p">],</span> <span class="n">QKAN</span><span class="p">):</span>
-                <span class="k">return</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">layer_idx</span><span class="p">]</span><span class="o">.</span><span class="n">mask</span><span class="p">[:,</span> <span class="n">in_idx</span><span class="p">]</span> <span class="o">=</span> <span class="mf">0.0</span>
-        <span class="k">else</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">layer_idx</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">depth</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">layers</span><span class="p">[</span><span class="n">layer_idx</span><span class="p">]</span><span class="o">.</span><span class="n">_zero_mask</span><span class="p">((</span><span class="nb">slice</span><span class="p">(</span><span class="kc">None</span><span class="p">),</span> <span class="n">in_idx</span><span class="p">))</span>
+        <span class="k">elif</span> <span class="n">mode</span> <span class="o">==</span> <span class="s2">"all"</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">remove_node</span><span class="p">(</span><span class="n">layer_idx</span><span class="p">,</span> <span class="n">in_idx</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"up"</span><span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">remove_node</span><span class="p">(</span><span class="n">layer_idx</span><span class="p">,</span> <span class="n">in_idx</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"down"</span><span class="p">)</span></div>
+            <span class="bp">self</span><span class="o">.</span><span class="n">remove_node</span><span class="p">(</span><span class="n">layer_idx</span><span class="p">,</span> <span class="n">in_idx</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s2">"down"</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s1">'mode must be "all", "up" or "down", got </span><span class="si">{</span><span class="n">mode</span><span class="si">!r}</span><span class="s1">'</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="QKAN.clear_ckpts">
