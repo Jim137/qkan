@@ -184,6 +184,88 @@ def _sigmoid_bwd_kernel(x_ptr, gy_ptr, gx_ptr, n, BLOCK: tl.constexpr):
     tl.store(gx_ptr + offs, gy * dydx, mask=mask)
 
 
+# ── Second-order kernels ───────────────────────────────────────────────────
+#
+# The backward kernels give gx = gy * act'(x).  For a cotangent v of gx these
+# give the cotangent of x, v * gy * act''(x).  relu has none: act'' is zero.
+
+
+@triton.jit
+def _silu_bwd2_kernel(x_ptr, gy_ptr, v_ptr, cx_ptr, n, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    offs = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < n
+    x = tl.load(x_ptr + offs, mask=mask).to(tl.float32)
+    gy = tl.load(gy_ptr + offs, mask=mask).to(tl.float32)
+    v = tl.load(v_ptr + offs, mask=mask).to(tl.float32)
+    s = tl.sigmoid(x)
+    # d2/dx2 silu = sigmoid'(x) * (2 + x * (1 - 2 * sigmoid(x)))
+    d2ydx2 = s * (1.0 - s) * (2.0 + x * (1.0 - 2.0 * s))
+    tl.store(cx_ptr + offs, v * gy * d2ydx2, mask=mask)
+
+
+@triton.jit
+def _gelu_exact_bwd2_kernel(x_ptr, gy_ptr, v_ptr, cx_ptr, n, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    offs = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < n
+    x = tl.load(x_ptr + offs, mask=mask).to(tl.float32)
+    gy = tl.load(gy_ptr + offs, mask=mask).to(tl.float32)
+    v = tl.load(v_ptr + offs, mask=mask).to(tl.float32)
+    # d/dx (cdf + x * pdf) = pdf * (2 - x^2), since pdf' = -x * pdf
+    pdf = _INV_SQRT_2PI * tl.exp(-0.5 * x * x)
+    d2ydx2 = pdf * (2.0 - x * x)
+    tl.store(cx_ptr + offs, v * gy * d2ydx2, mask=mask)
+
+
+@triton.jit
+def _gelu_tanh_bwd2_kernel(x_ptr, gy_ptr, v_ptr, cx_ptr, n, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    offs = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < n
+    x = tl.load(x_ptr + offs, mask=mask).to(tl.float32)
+    gy = tl.load(gy_ptr + offs, mask=mask).to(tl.float32)
+    v = tl.load(v_ptr + offs, mask=mask).to(tl.float32)
+    # With u, t, du/dx as in the backward and d2u/dx2 = sqrt(2/pi)*6*0.044715*x:
+    # d2y/dx2 = (1 - t^2) * (du/dx + x * (0.5*d2u/dx2 - t*(du/dx)^2))
+    x2 = x * x
+    u = _GELU_TANH_K0 * (x + _GELU_TANH_K1 * x * x2)
+    t = libdevice.tanh(u)
+    du_dx = _GELU_TANH_K0 * (1.0 + 3.0 * _GELU_TANH_K1 * x2)
+    half_d2u = _GELU_TANH_K0 * 3.0 * _GELU_TANH_K1 * x
+    # 1 - t^2 goes in before the factors that grow with x: once tanh saturates
+    # the result is 0 as far out as the backward's, not 0 * inf.
+    a = (1.0 - t * t) * du_dx
+    d2ydx2 = a + x * ((1.0 - t * t) * half_d2u - t * a * du_dx)
+    tl.store(cx_ptr + offs, v * gy * d2ydx2, mask=mask)
+
+
+@triton.jit
+def _tanh_bwd2_kernel(x_ptr, gy_ptr, v_ptr, cx_ptr, n, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    offs = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < n
+    x = tl.load(x_ptr + offs, mask=mask).to(tl.float32)
+    gy = tl.load(gy_ptr + offs, mask=mask).to(tl.float32)
+    v = tl.load(v_ptr + offs, mask=mask).to(tl.float32)
+    t = libdevice.tanh(x)
+    d2ydx2 = -2.0 * t * (1.0 - t * t)
+    tl.store(cx_ptr + offs, v * gy * d2ydx2, mask=mask)
+
+
+@triton.jit
+def _sigmoid_bwd2_kernel(x_ptr, gy_ptr, v_ptr, cx_ptr, n, BLOCK: tl.constexpr):
+    pid = tl.program_id(0)
+    offs = pid.to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < n
+    x = tl.load(x_ptr + offs, mask=mask).to(tl.float32)
+    gy = tl.load(gy_ptr + offs, mask=mask).to(tl.float32)
+    v = tl.load(v_ptr + offs, mask=mask).to(tl.float32)
+    s = tl.sigmoid(x)
+    d2ydx2 = s * (1.0 - s) * (1.0 - 2.0 * s)
+    tl.store(cx_ptr + offs, v * gy * d2ydx2, mask=mask)
+
+
 # ── Dispatch tables ────────────────────────────────────────────────────────
 
 
@@ -203,6 +285,14 @@ _BWD_KERNELS = {
     "relu": _relu_bwd_kernel,
     "tanh": _tanh_bwd_kernel,
     "sigmoid": _sigmoid_bwd_kernel,
+}
+
+_BWD2_KERNELS = {
+    "silu": _silu_bwd2_kernel,
+    "gelu_exact": _gelu_exact_bwd2_kernel,
+    "gelu_tanh": _gelu_tanh_bwd2_kernel,
+    "tanh": _tanh_bwd2_kernel,
+    "sigmoid": _sigmoid_bwd2_kernel,
 }
 
 SUPPORTED_KINDS = tuple(_FWD_KERNELS.keys())
@@ -279,3 +369,33 @@ def triton_activation_backward(
     grid = (triton.cdiv(n, BLOCK),)
     _BWD_KERNELS[kind][grid](x_c, gy_c, gx, n, BLOCK=BLOCK)
     return gx
+
+
+def triton_activation_backward2(
+    v: torch.Tensor, grad_y: torch.Tensor, x: torch.Tensor, kind: str
+) -> torch.Tensor:
+    """Second-order backward via Triton: ``v * grad_y * act''(x)``, the
+    cotangent of ``x`` for the cotangent ``v`` of
+    :func:`triton_activation_backward`'s result.
+
+    Args:
+        v: cotangent of the gradient, same shape as ``x``.
+        grad_y: upstream gradient the gradient was computed from.
+        x: input tensor saved from forward.
+        kind: one of the supported kinds but ``"relu"``, whose second
+            derivative is zero.
+
+    Returns:
+        Tensor with same shape/dtype as ``x``.
+    """
+    x_c = x.contiguous()
+    cx = torch.empty_like(x_c)
+    n = x_c.numel()
+    if n == 0:
+        return cx
+    BLOCK = 1024
+    grid = (triton.cdiv(n, BLOCK),)
+    _BWD2_KERNELS[kind][grid](
+        x_c, grad_y.contiguous(), v.contiguous(), cx, n, BLOCK=BLOCK
+    )
+    return cx

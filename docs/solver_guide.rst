@@ -102,6 +102,13 @@ Ansatz Choice
 Building a model with an ansatz the solver has no kernel for raises ``ValueError``: no other solver is run in its place.
 Use ``exact`` for ``px`` (which needs ``preact_trainable=True``), ``mix`` and custom ansatzes.
 
+A loss on a derivative of the model (``create_graph=True``, as in a PINN) needs second derivatives: ``exact`` has derivatives of every order, and ``te`` has them in the layer input outside ``te.autocast``.
+``flash``, ``cute`` and ``cutile`` and their base activations have first and second derivatives of their own, with no other solver run in their place: a loss on a first derivative of the model, a gradient penalty and a Hessian-vector product run on them.
+Their second derivatives are computed in float32: a bf16 or fp8 ``c_dtype`` only rounds the inputs, as in the forward.
+A loss on a second derivative of the model, such as a residual in ``u_xx``, needs third derivatives: its backward raises ``RuntimeError`` on these three solvers.
+In training mode the fused epilogue has derivatives of every order.
+``flydsl``, ``mlx``, ``qiskit`` and ``cudaq`` have first derivatives only: the backward of a loss that needs more raises ``RuntimeError``.
+
 
 Mixed Precision
 ---------------

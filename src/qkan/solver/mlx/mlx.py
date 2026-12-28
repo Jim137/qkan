@@ -18,8 +18,7 @@ from typing import Optional
 import torch
 
 from .._base import QKANSolver, register
-from .._utils import check_ansatz, check_c_dtype
-from ..flydsl.flydsl_ops import _first_order_only
+from .._utils import _first_order_only, check_ansatz, check_c_dtype
 from .mlx_ops import (
     _ANSATZ_CANONICAL,
     _MLX_INSTALLED,

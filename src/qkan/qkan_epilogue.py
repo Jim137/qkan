@@ -50,7 +50,6 @@ try:
 except ImportError:  # pragma: no cover
     _TRITON_AVAILABLE = False
 
-
 # --------------------------------------------------------------------------- #
 # Kernel
 # --------------------------------------------------------------------------- #
@@ -650,8 +649,6 @@ class QKANEpilogue(torch.autograd.Function):
         base_input: torch.Tensor,
         base_w: torch.Tensor,
     ) -> torch.Tensor:
-        # Save the layout the kernels need, so the backward doesn't copy again.
-        postacts = postacts.contiguous()
         ctx.save_for_backward(postacts, eff_pw, pb, base_input, base_w)
         ctx.has_pb = pb is not None
         return qkan_epilogue_forward(postacts, eff_pw, pb, base_input, base_w, None)
@@ -674,11 +671,92 @@ class QKANEpilogue(torch.autograd.Function):
             ctx.needs_input_grad[3],
             ctx.needs_input_grad[4],
         )
-        gp, gpw, gpb, gbi, gbw = qkan_epilogue_backward(
-            grad_out, postacts, eff_pw, pb, base_input, base_w, needs
+        if not torch.is_grad_enabled():
+            return qkan_epilogue_backward(
+                grad_out, postacts, eff_pw, pb, base_input, base_w, needs
+            )
+        # create_graph=True: torch differentiates the two matmuls, and
+        # _QKANEpilogueGrad the kernel's three gradients.
+        grad_out = grad_out.to(base_w.dtype)  # as qkan_epilogue_backward does
+        gp, gpw, gpb = _QKANEpilogueGrad.apply(
+            grad_out, postacts, eff_pw, pb, needs[:3]
         )
+        gbi = grad_out @ base_w if needs[3] else None
+        gbw = None
+        if needs[4]:
+            gbw = grad_out.transpose(0, 1) @ base_input.to(base_w.dtype)
         # When pb is None, the slot is also None.
         return gp, gpw, gpb, gbi, gbw
+
+
+class _QKANEpilogueGrad(torch.autograd.Function):
+    """The three gradients of the backward kernel as a function of their
+    inputs, so that they can be differentiated in turn:
+
+        grad_postacts = grad_out * eff_pw
+        grad_eff_pw   = sum_b grad_out * (postacts + pb)
+        grad_pb       = eff_pw * sum_b grad_out
+
+    Each is linear in grad_out and in one more input, so the derivatives are
+    the epilogue's own forward and backward kernels on other inputs. They are
+    launched through the two Functions, which makes every higher derivative
+    work the same way.
+    """
+
+    @staticmethod
+    def forward(  # type: ignore[override]
+        ctx: Any,
+        grad_out: torch.Tensor,
+        postacts: torch.Tensor,
+        eff_pw: torch.Tensor,
+        pb: Optional[torch.Tensor],
+        needs: tuple[bool, bool, bool],
+    ) -> tuple[Optional[torch.Tensor], ...]:
+        ctx.save_for_backward(grad_out, postacts, eff_pw, pb)
+        ctx.set_materialize_grads(False)
+        # No matmul is asked for, so base_input and base_w only give the dtype:
+        # grad_out's, which the caller has cast to it.
+        return qkan_epilogue_backward(
+            grad_out, postacts, eff_pw, pb, grad_out, grad_out, (*needs, False, False)
+        )[:3]
+
+    @staticmethod
+    def backward(  # type: ignore[override]
+        ctx: Any,
+        v_p: Optional[torch.Tensor],
+        v_pw: Optional[torch.Tensor],
+        v_pb: Optional[torch.Tensor],
+    ) -> tuple[Optional[torch.Tensor], ...]:
+        if v_p is None and v_pw is None and v_pb is None:
+            return (None,) * 5
+        grad_out, postacts, eff_pw, pb = ctx.saved_tensors
+        need_go, need_p, need_pw, need_pb = ctx.needs_input_grad[:4]
+        if need_go:
+            # The forward kernel always adds a base term: a zero one here.
+            B, O, I = postacts.shape
+            zero_bi, zero_bw = grad_out.new_zeros(B, I), grad_out.new_zeros(O, I)
+        if v_p is None and v_pb is not None:
+            v_p = torch.zeros_like(postacts)  # the kernels read v_pb beside v_p
+        c_go = c_p = c_pw = c_pb = None
+        if v_p is not None:
+            # <v_p, grad_postacts> + <v_pb, grad_pb>
+            #     = <grad_out, sum_i (v_p + v_pb) * eff_pw>
+            if need_go:
+                c_go = QKANEpilogue.apply(v_p, eff_pw, v_pb, zero_bi, zero_bw)
+            if need_pw:
+                _, c_pw, _ = _QKANEpilogueGrad.apply(
+                    grad_out, v_p, eff_pw, v_pb, (False, True, False)
+                )
+        if v_pw is not None:
+            # <v_pw, grad_eff_pw> = <grad_out, sum_i (postacts + pb) * v_pw>
+            if need_go:
+                term = QKANEpilogue.apply(postacts, v_pw, pb, zero_bi, zero_bw)
+                c_go = term if c_go is None else c_go + term
+            if need_p or need_pb:
+                c_p, _, c_pb = _QKANEpilogueGrad.apply(
+                    grad_out, postacts, v_pw, pb, (need_p, False, need_pb)
+                )
+        return c_go, c_p, c_pw, c_pb, None
 
 
 __all__ = [

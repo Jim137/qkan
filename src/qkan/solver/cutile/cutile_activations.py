@@ -215,6 +215,73 @@ def _activation_backward_kernel(
         ct.scatter(grad_x, (offs,), gx, mask=mask)
 
 
+# ── second-order kernel ─────────────────────────────────────────────────────
+
+
+@ct.kernel
+def _activation_backward2_kernel(
+    x,  # [N]
+    grad_y,  # [N]
+    v,  # [N]
+    c_x,  # [N]
+    n_elems: ConstInt,
+    KIND: ConstInt,
+    COMPUTE_BF16: ConstBool,
+    BLOCK_SIZE: ConstInt,
+):
+    """Elementwise activation second-order backward.
+
+    c_x[i] = v[i] * grad_y[i] * d2 activation(x[i]) / d x2: the cotangent of
+    ``x`` for the cotangent ``v`` of the backward kernel's ``grad_x``.
+    Compute is always f32; output is cast back to bf16 if ``COMPUTE_BF16``.
+    """
+    pid = ct.bid(0)
+    offs = pid * BLOCK_SIZE + ct.arange(BLOCK_SIZE, dtype=ct.int32)
+    mask = offs < n_elems
+
+    x_vals = ct.astype(ct.gather(x, (offs,), mask=mask, padding_value=0.0), ct.float32)
+    gy = ct.astype(ct.gather(grad_y, (offs,), mask=mask, padding_value=0.0), ct.float32)
+    vg = gy * ct.astype(ct.gather(v, (offs,), mask=mask, padding_value=0.0), ct.float32)
+
+    if KIND == 0:  # silu
+        # d2/dx2 [x * sigmoid(x)] = sigmoid'(x) * (2 + x * (1 - 2 * sigmoid(x)))
+        sig = 1.0 / (1.0 + ct.exp(-x_vals))
+        cx = vg * sig * (1.0 - sig) * (2.0 + x_vals * (1.0 - 2.0 * sig))
+    elif KIND == 1:  # gelu_exact
+        # d/dx [0.5 (1 + erf(x/sqrt(2))) + x * phi(x)] = phi(x) * (2 - x^2)
+        INV_SQRT_2PI = 0.3989422804014327
+        x2 = x_vals * x_vals
+        cx = vg * INV_SQRT_2PI * ct.exp(-0.5 * x2) * (2.0 - x2)
+    elif KIND == 2:  # gelu_tanh
+        # With u, s, du/dx as in the backward and d2u/dx2 = sqrt(2/pi)*6*0.044715*x:
+        # d2y/dx2 = (1 - s^2) * (du/dx + x * (0.5*d2u/dx2 - s*(du/dx)^2))
+        SQRT_2_OVER_PI = 0.7978845608028654
+        x2 = x_vals * x_vals
+        inner = SQRT_2_OVER_PI * (x_vals + 0.044715 * x_vals * x2)
+        s = ct.tanh(inner)
+        du_dx = SQRT_2_OVER_PI * (1.0 + 0.134145 * x2)
+        half_d2u = SQRT_2_OVER_PI * 0.134145 * x_vals
+        # 1 - s^2 goes in before the factors that grow with x: once tanh
+        # saturates the result is 0 as far out as the backward's, not 0 * inf.
+        a = (1.0 - s * s) * du_dx
+        cx = vg * (a + x_vals * ((1.0 - s * s) * half_d2u - s * a * du_dx))
+    elif KIND == 3:  # relu
+        cx = vg * 0.0
+    elif KIND == 4:  # tanh
+        # d2/dx2 tanh(x) = -2 tanh(x) (1 - tanh(x)^2)
+        th = ct.tanh(x_vals)
+        cx = vg * (-2.0 * th * (1.0 - th * th))
+    else:  # sigmoid (KIND == 5)
+        # d2/dx2 sigmoid(x) = sigmoid'(x) * (1 - 2 * sigmoid(x))
+        sig = 1.0 / (1.0 + ct.exp(-x_vals))
+        cx = vg * sig * (1.0 - sig) * (1.0 - 2.0 * sig)
+
+    if COMPUTE_BF16:
+        ct.scatter(c_x, (offs,), ct.astype(cx, ct.bfloat16), mask=mask)
+    else:
+        ct.scatter(c_x, (offs,), cx, mask=mask)
+
+
 # ── host-side launch wrappers ───────────────────────────────────────────────
 
 
@@ -312,14 +379,50 @@ def cutile_activation_backward(
     grad_y_io = grad_y if grad_y.dtype == io_dtype else grad_y.to(io_dtype)
     x_flat = x_io.contiguous().view(-1)
     grad_y_flat = grad_y_io.contiguous().view(-1)
-    n_elems = x_flat.numel()
-    grad_x_flat = torch.empty(n_elems, device=x.device, dtype=io_dtype)
+    # Allocated in the shape of x: the result is not a view.
+    grad_x = torch.empty(x.shape, device=x.device, dtype=io_dtype)
 
-    if n_elems:
+    if grad_x.numel():
         _launch_chunked(
             _activation_backward_kernel,
-            (x_flat, grad_y_flat, grad_x_flat),
+            (x_flat, grad_y_flat, grad_x.view(-1)),
             code,
             compute_bf16,
         )
-    return grad_x_flat.view_as(x).to(c_dtype)
+    return grad_x.to(c_dtype)
+
+
+def cutile_activation_backward2(
+    v: torch.Tensor,
+    grad_y: torch.Tensor,
+    x: torch.Tensor,
+    kind: str,
+    c_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Launch the cuTile elementwise activation second-order kernel.
+
+    Args:
+        v: cotangent of :func:`cutile_activation_backward`'s result, with the
+            same shape as ``x``.
+        grad_y: upstream gradient that result was computed from.
+        x: input tensor saved from the forward pass.
+        kind: one of ``_VALID_KINDS``.
+        c_dtype: storage dtype, as in :func:`cutile_activation_backward`.
+
+    Returns:
+        ``v * grad_y * act''(x)``, the cotangent of ``x``, with the same shape
+        as ``x`` in ``c_dtype``.
+    """
+    code = _kind_code(kind)
+    io_dtype, compute_bf16 = _resolve_io_dtype(c_dtype)
+    flats = tuple(
+        (t if t.dtype == io_dtype else t.to(io_dtype)).contiguous().view(-1)
+        for t in (x, grad_y, v)
+    )
+    c_x = torch.empty(x.shape, device=x.device, dtype=io_dtype)
+
+    if c_x.numel():
+        _launch_chunked(
+            _activation_backward2_kernel, (*flats, c_x.view(-1)), code, compute_bf16
+        )
+    return c_x.to(c_dtype)

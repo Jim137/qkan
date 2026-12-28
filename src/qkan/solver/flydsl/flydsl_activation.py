@@ -34,10 +34,10 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from .._utils import _first_order_only
 from .flydsl_ops import (
     _FLYDSL_KERNELS_AVAILABLE,
     _batch_slices,
-    _first_order_only,
     _flat,
     _launch,
 )

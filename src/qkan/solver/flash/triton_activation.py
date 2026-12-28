@@ -25,15 +25,24 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .._double_backward import ActivationKernels, activation_gradient
+
 try:
     from .triton_activations import (
         SUPPORTED_KINDS,
         _check_dtype,
         triton_activation_backward,
+        triton_activation_backward2,
         triton_activation_forward,
     )
 
     _TRITON_ACT_AVAILABLE = True
+    _KERNELS = ActivationKernels(
+        "TritonActivation",
+        "flash",
+        triton_activation_backward,
+        triton_activation_backward2,
+    )
 except ImportError:
     _TRITON_ACT_AVAILABLE = False
     SUPPORTED_KINDS = (
@@ -77,8 +86,8 @@ class _TritonActivation(torch.autograd.Function):
         ctx: Any, grad_output: torch.Tensor
     ) -> tuple[torch.Tensor, None]:
         (x,) = ctx.saved_tensors
-        grad_x = triton_activation_backward(grad_output, x, ctx.kind)
-        return grad_x, None
+        # Under create_graph=True the gradient can be differentiated in turn.
+        return activation_gradient(_KERNELS, x, grad_output, ctx.kind), None
 
 
 class TritonActivation(nn.Module):

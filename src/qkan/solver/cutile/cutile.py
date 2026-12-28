@@ -16,6 +16,7 @@
 import torch
 
 from .._base import QKANSolver, register
+from .._double_backward import SolverKernels, solver_gradients
 from .._utils import _cast_grads_to_dtype, check_ansatz, check_c_dtype
 
 try:
@@ -26,6 +27,7 @@ try:
         cutile_real_forward,
         cutile_rpz_backward,
         cutile_rpz_forward,
+        cutile_second_order,
     )
 
     _CUTILE_AVAILABLE = True
@@ -56,6 +58,71 @@ def _check_cutile(ansatz, c_dtype: torch.dtype) -> None:
         _SUPPORTED_CUTILE_DTYPES,
         "torch.complex64 / torch.float32, torch.bfloat16 and torch.float8_e4m3fn",
     )
+
+
+def _cutile_backward(x, theta, preacts_w, preacts_b, grad_output, options):
+    """(grad_x, grad_theta, grad_pw, grad_pb) from the backward kernel of the ansatz."""
+    preacts_trainable, fast_measure, c_dtype, ansatz = options
+    if ansatz in ("pz_encoding", "pz"):
+        grad_x, grad_theta, grad_pw, grad_pb = cutile_pz_backward(
+            x,
+            theta,
+            preacts_w,
+            preacts_b,
+            grad_output,
+            preacts_trainable,
+            fast_measure,
+            c_dtype=c_dtype,
+        )
+    elif ansatz in ("rpz_encoding", "rpz"):
+        grad_x, grad_theta, grad_pw, grad_pb = cutile_rpz_backward(
+            x,
+            theta,
+            preacts_w,
+            preacts_b,
+            grad_output,
+            fast_measure,
+            c_dtype=c_dtype,
+        )
+    elif ansatz == "real":
+        grad_x, grad_theta, grad_pw, grad_pb = cutile_real_backward(
+            x,
+            theta,
+            preacts_w,
+            preacts_b,
+            grad_output,
+            preacts_trainable,
+            fast_measure,
+            c_dtype=c_dtype,
+        )
+    else:
+        raise ValueError(f"Unsupported ansatz for cutile backward: {ansatz}")
+
+    if c_dtype in (torch.bfloat16, torch.float8_e4m3fn):
+        grad_x, grad_theta, grad_pw, grad_pb = _cast_grads_to_dtype(
+            grad_x, grad_theta, grad_pw, grad_pb, x.dtype
+        )
+    return grad_x, grad_theta, grad_pw, grad_pb
+
+
+def _cutile_second_order(x, theta, preacts_w, preacts_b, grad_output, v, options):
+    """(c_x, c_theta, c_pw, c_pb, c_grad_output) from the second-order kernel."""
+    preacts_trainable, fast_measure, c_dtype, ansatz = options
+    return cutile_second_order(
+        ansatz,
+        x,
+        theta,
+        preacts_w,
+        preacts_b,
+        grad_output,
+        *v,
+        preacts_trainable,
+        fast_measure,
+        c_dtype=c_dtype,
+    )
+
+
+_KERNELS = SolverKernels("cutile", _cutile_backward, _cutile_second_order)
 
 
 class _CuTileFlashFunction(torch.autograd.Function):
@@ -122,54 +189,15 @@ class _CuTileFlashFunction(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_output):
-        x, theta, preacts_w, preacts_b = ctx.saved_tensors
-        ansatz = ctx.ansatz
-
-        if ansatz in ("pz_encoding", "pz"):
-            grad_x, grad_theta, grad_pw, grad_pb = cutile_pz_backward(
-                x,
-                theta,
-                preacts_w,
-                preacts_b,
-                grad_output,
-                ctx.preacts_trainable,
-                ctx.fast_measure,
-                c_dtype=ctx.c_dtype,
-            )
-        elif ansatz in ("rpz_encoding", "rpz"):
-            grad_x, grad_theta, grad_pw, grad_pb = cutile_rpz_backward(
-                x,
-                theta,
-                preacts_w,
-                preacts_b,
-                grad_output,
-                ctx.fast_measure,
-                c_dtype=ctx.c_dtype,
-            )
-        elif ansatz == "real":
-            grad_x, grad_theta, grad_pw, grad_pb = cutile_real_backward(
-                x,
-                theta,
-                preacts_w,
-                preacts_b,
-                grad_output,
-                ctx.preacts_trainable,
-                ctx.fast_measure,
-                c_dtype=ctx.c_dtype,
-            )
-        else:
-            raise ValueError(f"Unsupported ansatz for cutile backward: {ansatz}")
-
-        if ctx.c_dtype in (torch.bfloat16, torch.float8_e4m3fn):
-            grad_x, grad_theta, grad_pw, grad_pb = _cast_grads_to_dtype(
-                grad_x, grad_theta, grad_pw, grad_pb, x.dtype
-            )
-
+        # Under create_graph=True the gradients can be differentiated in turn.
+        grads = solver_gradients(
+            _KERNELS,
+            *ctx.saved_tensors,
+            grad_output,
+            (ctx.preacts_trainable, ctx.fast_measure, ctx.c_dtype, ctx.ansatz),
+        )
         return (
-            grad_x,
-            grad_theta,
-            grad_pw,
-            grad_pb,
+            *grads,
             None,  # reps
             None,  # fast_measure
             None,  # preacts_trainable

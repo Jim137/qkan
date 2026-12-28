@@ -19,7 +19,8 @@ cuTile-fused kernels for QKAN quantum circuit simulation.
 Implements pz_encoding, rpz_encoding, and real ansatz forward and backward
 passes as fused cuTile kernels, avoiding materialization of intermediate
 complex state vectors. This is a direct port of the Triton kernels in
-fused_ops.py to NVIDIA's cuTile programming model.
+fused_ops.py to NVIDIA's cuTile programming model. A second-order kernel
+differentiates the backward passes (create_graph=True).
 """
 
 import math
@@ -2169,4 +2170,408 @@ def cutile_real_backward(
         grad_theta,
         grad_pw if preacts_trainable else None,
         grad_pb if preacts_trainable else None,
+    )
+
+
+# ── second-order kernel ────────────────────────────────────────────────────
+#
+# The vector-Jacobian product of the backward kernels above, for a loss on a
+# gradient (create_graph=True). Forward-over-reverse per element: the forward
+# sweep carries the state and its tangent along the angle tangents, the
+# reverse sweep un-applies the gates (they are unitary), so no states are
+# checkpointed. All arithmetic is float32.
+
+
+def _rz(v, c, s):
+    """Rz on (r0, i0, r1, i1) with c = cos(a/2), s = sin(a/2); -s un-applies it."""
+    r0, i0, r1, i1 = v
+    return r0 * c + i0 * s, i0 * c - r0 * s, r1 * c - i1 * s, i1 * c + r1 * s
+
+
+def _ry(v, c, s):
+    """Ry on (r0, i0, r1, i1) with c = cos(a/2), s = sin(a/2); -s un-applies it."""
+    r0, i0, r1, i1 = v
+    return c * r0 - s * r1, c * i0 - s * i1, s * r0 + c * r1, s * i0 + c * i1
+
+
+def _gen_z(v):
+    """(-i Z / 2) v: the derivative of Rz(a) u in a, at v = Rz(a) u."""
+    r0, i0, r1, i1 = v
+    return 0.5 * i0, -0.5 * r0, -0.5 * i1, 0.5 * r1
+
+
+def _gen_y(v):
+    """(-i Y / 2) v: the derivative of Ry(a) u in a, at v = Ry(a) u."""
+    r0, i0, r1, i1 = v
+    return -0.5 * r1, -0.5 * i1, 0.5 * r0, 0.5 * i0
+
+
+def _gate_x(v):
+    return v[2], v[3], v[0], v[1]
+
+
+def _gate_z(v):
+    return v[0], v[1], -v[2], -v[3]
+
+
+def _dot(a, v):
+    return a[0] * v[0] + a[1] * v[1] + a[2] * v[2] + a[3] * v[3]
+
+
+def _axpy(k, a, v):
+    """v + k * a."""
+    return v[0] + k * a[0], v[1] + k * a[1], v[2] + k * a[2], v[3] + k * a[3]
+
+
+def _forward_gate(gate, gen, psi, dpsi, a, adot):
+    """psi <- U(a) psi and its tangent: dpsi <- U(a) dpsi + adot * dU/da psi."""
+    c = ct.cos(a * 0.5)
+    s = ct.sin(a * 0.5)
+    psi = gate(psi, c, s)
+    return psi, _axpy(adot, gen(psi), gate(dpsi, c, s))
+
+
+def _reverse_gate(gate, gen, psi, dpsi, adj, dadj, a, adot):
+    """At the output of U(a), with adj = grad_out * dphi/dpsi and dadj its
+    tangent: g = grad_out * dphi/da and h = grad_out * (d2phi/da da_j) adot_j,
+    then U(a) un-applied from the state, the adjoint and their tangents."""
+    c = ct.cos(a * 0.5)
+    s = ct.sin(a * 0.5)
+    gen_psi = gen(psi)
+    g = _dot(adj, gen_psi)
+    h = _dot(dadj, gen_psi) + _dot(adj, gen(dpsi))
+    dpsi = gate(_axpy(-adot, gen_psi, dpsi), c, -s)
+    psi = gate(psi, c, -s)
+    dadj = gate(_axpy(-adot, gen(adj), dadj), c, -s)
+    adj = gate(adj, c, -s)
+    return g, h, psi, dpsi, adj, dadj
+
+
+@ct.kernel(occupancy=4)
+def _ct_second_order_kernel(
+    x,  # [Batch, In_Dim]
+    theta,  # [Out_Dim, In_Dim, Reps+1, 2] pz, [.., Reps+1, 1] rpz, [.., Reps, 1] real
+    pw,  # [Out_Dim, In_Dim, Reps]
+    pb,  # [Out_Dim, In_Dim, Reps]
+    grad_out,  # [Batch, Out_Dim, In_Dim]
+    v_x,  # [Batch, In_Dim] — cotangent of grad_x
+    v_theta,  # theta's shape — cotangent of grad_theta
+    v_pw,  # [Out_Dim, In_Dim, Reps] — cotangent of grad_pw
+    v_pb,  # [Out_Dim, In_Dim, Reps] — cotangent of grad_pb
+    c_x,  # [Batch, In_Dim]
+    c_theta,  # theta's shape
+    c_pw,  # [Out_Dim, In_Dim, Reps]
+    c_pb,  # [Out_Dim, In_Dim, Reps]
+    c_grad_out,  # [Batch, Out_Dim, In_Dim]
+    batch_size: ConstInt,
+    in_dim: ConstInt,
+    reps: ConstInt,
+    PZ: ConstBool,  # Rz(t0) Ry(t1) per layer and at the end, else Ry(t0)
+    REAL: ConstBool,  # [X, Ry(t0), Z, Ry(enc)] per layer, no final rotation
+    PREACTS: ConstBool,  # enc = w*x+b, else x
+    FAST_MEASURE: ConstBool,
+    BLOCK_B: ConstInt,
+):
+    """
+    Second-order kernel for the pz_encoding, rpz_encoding and real ansatzes.
+
+    Grid: (out_dim * in_dim, cdiv(batch, BLOCK_B), 1).
+    With g_k = dphi/da_k per angle, H the Hessian of phi in the angles, and the
+    angle tangents adot = v_theta (theta gates), w*v_x + x*v_pw + v_pb (enc):
+        c_grad_out = sum_k g_k adot_k
+        c_theta = sum_b go (H adot)_k          c_pb = sum_b go (H adot)_enc
+        c_pw = sum_b go (x (H adot)_enc + g_enc v_x)
+        c_x = sum_o sum_l go (w (H adot)_enc + g_enc v_pw)
+    """
+    pid_oi = ct.bid(0)
+    pid_b = ct.bid(1)
+
+    idx_i = pid_oi % in_dim
+    idx_o = pid_oi // in_dim
+
+    b_offs = pid_b * BLOCK_B + ct.arange(BLOCK_B, dtype=ct.int32)
+    b_mask = b_offs < batch_size
+
+    x_vals = ct.astype(
+        ct.gather(x, (b_offs, idx_i), mask=b_mask, padding_value=0.0), ct.float32
+    )
+    vx_vals = ct.astype(
+        ct.gather(v_x, (b_offs, idx_i), mask=b_mask, padding_value=0.0), ct.float32
+    )
+
+    def _theta(layer, p):
+        """Angle and angle tangent of the gate on theta[layer, p]."""
+        return (
+            ct.astype(ct.gather(theta, (idx_o, idx_i, layer, p)), ct.float32),
+            ct.astype(ct.gather(v_theta, (idx_o, idx_i, layer, p)), ct.float32),
+        )
+
+    def _enc(layer):
+        """Angle and angle tangent of the encoding gate, with w and v_pw."""
+        if PREACTS:
+            w = ct.astype(ct.gather(pw, (idx_o, idx_i, layer)), ct.float32)
+            b = ct.astype(ct.gather(pb, (idx_o, idx_i, layer)), ct.float32)
+            vw = ct.astype(ct.gather(v_pw, (idx_o, idx_i, layer)), ct.float32)
+            vb = ct.astype(ct.gather(v_pb, (idx_o, idx_i, layer)), ct.float32)
+            return w * x_vals + b, w * vx_vals + x_vals * vw + vb, w, vw
+        return x_vals, vx_vals, 1.0, 0.0
+
+    def _add_theta(layer, p, h):
+        ct.atomic_add(
+            c_theta,
+            (idx_o, idx_i, layer, p),
+            ct.sum(ct.where(b_mask, h, 0.0)),
+            memory_order=ct.MemoryOrder.RELAXED,
+        )
+
+    # ── Phase 1: Forward sweep of the state and its tangent ──
+    INV_SQRT2 = 0.7071067811865476
+    zero = ct.zeros((BLOCK_B,), dtype=ct.float32)
+    psi = (
+        ct.full((BLOCK_B,), INV_SQRT2, dtype=ct.float32),
+        zero,
+        ct.full((BLOCK_B,), INV_SQRT2, dtype=ct.float32),
+        zero,
+    )
+    dpsi = (zero, zero, zero, zero)
+
+    for layer in range(reps):
+        if REAL:
+            psi, dpsi = _gate_x(psi), _gate_x(dpsi)
+        if PZ:
+            a, adot = _theta(layer, 0)
+            psi, dpsi = _forward_gate(_rz, _gen_z, psi, dpsi, a, adot)
+            a, adot = _theta(layer, 1)
+        else:
+            a, adot = _theta(layer, 0)
+        psi, dpsi = _forward_gate(_ry, _gen_y, psi, dpsi, a, adot)
+
+        ae, aedot, w, vw = _enc(layer)
+        if REAL:
+            psi, dpsi = _gate_z(psi), _gate_z(dpsi)
+            psi, dpsi = _forward_gate(_ry, _gen_y, psi, dpsi, ae, aedot)
+        else:
+            psi, dpsi = _forward_gate(_rz, _gen_z, psi, dpsi, ae, aedot)
+
+    if not REAL:
+        if PZ:
+            a, adot = _theta(reps, 0)
+            psi, dpsi = _forward_gate(_rz, _gen_z, psi, dpsi, a, adot)
+            a, adot = _theta(reps, 1)
+        else:
+            a, adot = _theta(reps, 0)
+        psi, dpsi = _forward_gate(_ry, _gen_y, psi, dpsi, a, adot)
+
+    # ── Phase 2: Measurement adjoint dphi/dpsi and its tangent ──
+    r0, i0, r1, i1 = psi
+    d0, e0, d1, e1 = dpsi
+    if FAST_MEASURE:
+        alpha_norm = ct.sqrt(r0 * r0 + i0 * i0)
+        beta_norm = ct.sqrt(r1 * r1 + i1 * i1)
+        inv_alpha = ct.where(alpha_norm > 1e-30, 1.0 / alpha_norm, 0.0)
+        inv_beta = ct.where(beta_norm > 1e-30, 1.0 / beta_norm, 0.0)
+        u0 = r0 * inv_alpha
+        w0 = i0 * inv_alpha
+        u1 = r1 * inv_beta
+        w1 = i1 * inv_beta
+        adj = (u0, w0, -u1, -w1)
+        # The tangent of a unit phase (u, w) is the part of dpsi orthogonal to
+        # it, over the modulus: q * (w, -u). In this form it is exactly zero
+        # for a real amplitude, where the projection dpsi - (u, w) ((u, w) .
+        # dpsi) would leave rounding noise times 1/|amplitude|.
+        qa = (w0 * d0 - u0 * e0) * inv_alpha
+        qb = (w1 * d1 - u1 * e1) * inv_beta
+        dadj = (w0 * qa, -u0 * qa, -w1 * qb, u1 * qb)
+    else:
+        adj = (2.0 * r0, 2.0 * i0, -2.0 * r1, -2.0 * i1)
+        dadj = (2.0 * d0, 2.0 * e0, -2.0 * d1, -2.0 * e1)
+
+    ct.scatter(c_grad_out, (b_offs, idx_o, idx_i), _dot(adj, dpsi), mask=b_mask)
+
+    go = ct.astype(
+        ct.gather(grad_out, (b_offs, idx_o, idx_i), mask=b_mask, padding_value=0.0),
+        ct.float32,
+    )
+    adj = (go * adj[0], go * adj[1], go * adj[2], go * adj[3])
+    dadj = (go * dadj[0], go * dadj[1], go * dadj[2], go * dadj[3])
+
+    # ── Phase 3: Reverse sweep, un-applying the gates ──
+    c_x_local = ct.zeros((BLOCK_B,), dtype=ct.float32)
+
+    if not REAL:
+        if PZ:
+            a, adot = _theta(reps, 1)
+        else:
+            a, adot = _theta(reps, 0)
+        g, h, psi, dpsi, adj, dadj = _reverse_gate(
+            _ry, _gen_y, psi, dpsi, adj, dadj, a, adot
+        )
+        if PZ:
+            _add_theta(reps, 1, h)
+            a, adot = _theta(reps, 0)
+            g, h, psi, dpsi, adj, dadj = _reverse_gate(
+                _rz, _gen_z, psi, dpsi, adj, dadj, a, adot
+            )
+        _add_theta(reps, 0, h)
+
+    for _ri in range(reps):
+        layer = reps - 1 - _ri
+        ae, aedot, w, vw = _enc(layer)
+        if REAL:
+            g, h, psi, dpsi, adj, dadj = _reverse_gate(
+                _ry, _gen_y, psi, dpsi, adj, dadj, ae, aedot
+            )
+            psi, dpsi = _gate_z(psi), _gate_z(dpsi)
+            adj, dadj = _gate_z(adj), _gate_z(dadj)
+        else:
+            g, h, psi, dpsi, adj, dadj = _reverse_gate(
+                _rz, _gen_z, psi, dpsi, adj, dadj, ae, aedot
+            )
+
+        if PREACTS:
+            ct.atomic_add(
+                c_pw,
+                (idx_o, idx_i, layer),
+                ct.sum(ct.where(b_mask, x_vals * h + g * vx_vals, 0.0)),
+                memory_order=ct.MemoryOrder.RELAXED,
+            )
+            ct.atomic_add(
+                c_pb,
+                (idx_o, idx_i, layer),
+                ct.sum(ct.where(b_mask, h, 0.0)),
+                memory_order=ct.MemoryOrder.RELAXED,
+            )
+            c_x_local = c_x_local + w * h + g * vw
+        else:
+            c_x_local = c_x_local + h
+
+        if PZ:
+            a, adot = _theta(layer, 1)
+        else:
+            a, adot = _theta(layer, 0)
+        g, h, psi, dpsi, adj, dadj = _reverse_gate(
+            _ry, _gen_y, psi, dpsi, adj, dadj, a, adot
+        )
+        if PZ:
+            _add_theta(layer, 1, h)
+            a, adot = _theta(layer, 0)
+            g, h, psi, dpsi, adj, dadj = _reverse_gate(
+                _rz, _gen_z, psi, dpsi, adj, dadj, a, adot
+            )
+        _add_theta(layer, 0, h)
+        if REAL:
+            psi, dpsi = _gate_x(psi), _gate_x(dpsi)
+            adj, dadj = _gate_x(adj), _gate_x(dadj)
+
+    ct.atomic_add(
+        c_x,
+        (b_offs, idx_i),
+        ct.where(b_mask, c_x_local, 0.0),
+        memory_order=ct.MemoryOrder.RELAXED,
+    )
+
+
+def cutile_second_order(
+    ansatz: str,
+    x: torch.Tensor,
+    theta: torch.Tensor,
+    pw: torch.Tensor,
+    pb: torch.Tensor,
+    grad_output: torch.Tensor,
+    v_x,
+    v_theta,
+    v_pw,
+    v_pb,
+    preacts_trainable: bool,
+    fast_measure: bool,
+    c_dtype: torch.dtype = torch.float32,
+) -> tuple:
+    """
+    Launch the second-order kernel, which differentiates the backward launchers.
+
+    Args:
+        ansatz: "pz_encoding", "rpz_encoding" or "real"
+        x, theta, pw, pb, grad_output: the arguments of the ansatz's backward
+        v_x, v_theta, v_pw, v_pb: cotangents of the (grad_x, grad_theta,
+            grad_pw, grad_pb) that backward returns; None counts as zero
+        preacts_trainable, fast_measure, c_dtype: as in the backward. x, theta,
+            pw and pb are cast to c_dtype as there; the kernel computes in
+            float32 and stores no states.
+
+    Returns:
+        (c_x, c_theta, c_pw, c_pb, c_grad_output) in float32: the cotangents of
+        x, theta, pw, pb and grad_output. c_pw and c_pb are None where the
+        backward returns no grad_pw and grad_pb.
+    """
+    batch, in_dim = x.shape
+    out_dim = theta.shape[0]
+    pz = ansatz in ("pz_encoding", "pz")
+    real = ansatz == "real"
+    reps = theta.shape[2] if real else theta.shape[2] - 1
+    # rpz always encodes w*x+b; the others only when preacts are trainable
+    preacts = preacts_trainable or not (pz or real)
+
+    io_dtype = torch.bfloat16 if c_dtype == torch.float8_e4m3fn else c_dtype
+    x = x.to(io_dtype).contiguous()
+    theta = theta.to(io_dtype).contiguous()
+    grad_output = grad_output.contiguous()
+
+    def zeros(*shape):
+        return torch.zeros(*shape, device=x.device, dtype=torch.float32)
+
+    v_x = zeros(batch, in_dim) if v_x is None else v_x.contiguous()
+    v_theta = zeros(theta.shape) if v_theta is None else v_theta.contiguous()
+    c_x = zeros(batch, in_dim)
+    c_theta = zeros(theta.shape)
+    c_grad_output = torch.empty_like(grad_output, dtype=torch.float32)
+
+    if preacts:
+        pw = pw.to(io_dtype).contiguous()
+        pb = pb.to(io_dtype).contiguous()
+        v_pw = zeros(pw.shape) if v_pw is None else v_pw.contiguous()
+        v_pb = zeros(pb.shape) if v_pb is None else v_pb.contiguous()
+        c_pw = zeros(pw.shape)
+        c_pb = zeros(pb.shape)
+    else:
+        v_pw = v_pb = c_pw = c_pb = zeros(1)
+
+    n_oi = out_dim * in_dim
+    BLOCK_B = _select_block_b(n_oi, batch)
+    grid = (n_oi, math.ceil(batch / BLOCK_B), 1)
+    ct.launch(
+        torch.cuda.current_stream(),
+        grid,
+        _ct_second_order_kernel,
+        (
+            x,
+            theta,
+            pw,
+            pb,
+            grad_output,
+            v_x,
+            v_theta,
+            v_pw,
+            v_pb,
+            c_x,
+            c_theta,
+            c_pw,
+            c_pb,
+            c_grad_output,
+            batch,
+            in_dim,
+            reps,
+            pz,
+            real,
+            preacts,
+            fast_measure,
+            BLOCK_B,
+        ),
+    )
+
+    return (
+        c_x,
+        c_theta,
+        c_pw if preacts else None,
+        c_pb if preacts else None,
+        c_grad_output,
     )

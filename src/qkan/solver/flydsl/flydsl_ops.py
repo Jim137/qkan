@@ -1075,36 +1075,3 @@ def _add_chunk_sums(total: torch.Tensor | None, part: torch.Tensor) -> torch.Ten
     """``total`` plus ``part`` summed over its batch-chunk rows."""
     rows = part.sum(dim=0)
     return rows if total is None else total.add_(rows)
-
-
-class _NoSecondDerivatives(torch.autograd.Function):
-    """Passes gradients through; differentiating them raises ``message``."""
-
-    @staticmethod
-    def forward(ctx, message, n_grads, *tensors):  # type: ignore[override]
-        ctx.message = message
-        return tensors[:n_grads]
-
-    @staticmethod
-    def backward(ctx, *grads):  # type: ignore[override]
-        raise RuntimeError(ctx.message)
-
-
-def _first_order_only(grads: tuple, inputs: tuple, message: str) -> tuple:
-    """``grads`` of a backward that has no second derivatives.
-
-    Grad mode is on in a backward only under create_graph=True. The gradients
-    are then tied to ``inputs`` (the saved forward inputs and grad_output)
-    through a node that raises ``message`` if a later backward reaches it,
-    instead of coming back as constants whose own gradients would silently be
-    zero. Uses that never differentiate them, such as a penalty on another
-    layer's gradient, keep working.
-    """
-    if not torch.is_grad_enabled():
-        return grads
-    present = [g for g in grads if g is not None]
-    linked = [t for t in inputs if t is not None and t.requires_grad]
-    if not present or not linked:
-        return grads
-    out = iter(_NoSecondDerivatives.apply(message, len(present), *present, *linked))
-    return tuple(None if g is None else next(out) for g in grads)

@@ -26,7 +26,7 @@ import math
 
 import torch
 
-from .flydsl.flydsl_ops import _first_order_only
+from ._utils import _first_order_only
 
 _NO_SECOND_DERIVATIVES = (
     "the qiskit and cudaq solvers have no second derivatives, so their "

@@ -1170,6 +1170,256 @@ __global__ void cute_real_bwd_kernel(
 }
 
 // ====================================================================
+// Second-order kernel (pz, rpz and real)
+// ====================================================================
+// The backward of the backward kernels above.  With G = grad_output and the
+// angles a_k of one circuit (theta entries, and encoding angles enc = w*x + b,
+// or x itself where the pre-activations are not read), those return
+//   g_theta = sum_b G dphi/dtheta       g_pb = sum_b G dphi/denc
+//   g_pw    = sum_b G x dphi/denc       g_x  = sum_{o,l} G w dphi/denc.
+// The cotangents v_x, v_theta, v_pw, v_pb of these gradients give every angle
+// a tangent, adot = v_theta or w*v_x + x*v_pw + v_pb, and with g_k = dphi/da_k
+// and h_k = sum_j d2phi/(da_k da_j) adot_j the kernel returns the cotangents
+//   c_G  = sum_k g_k adot_k             c_theta = sum_b G h_theta
+//   c_pb = sum_b G h_enc                c_pw    = sum_b G (x h_enc + g_enc v_x)
+//   c_x  = sum_{o,l} G (w h_enc + g_enc v_pw).
+// A forward sweep carries the state and its tangent (psi, dpsi); a reverse
+// sweep carries them back together with the measurement adjoint and its
+// tangent (A, dA), un-applying each gate, so no state checkpoints are stored.
+
+enum { ANSATZ_PZ, ANSATZ_RPZ, ANSATZ_REAL };
+
+/// One amplitude pair (Re alpha, Im alpha, Re beta, Im beta).
+struct Amp { float r0, i0, r1, i1; };
+
+/// Rz or Ry with c = cos(a/2), sn = sin(a/2); -sn gives the inverse.
+__device__ __forceinline__ Amp rotate(bool is_z, Amp s, float c, float sn) {
+    if (is_z) return {s.r0*c + s.i0*sn, s.i0*c - s.r0*sn, s.r1*c - s.i1*sn, s.i1*c + s.r1*sn};
+    return {c*s.r0 - sn*s.r1, c*s.i0 - sn*s.i1, sn*s.r0 + c*s.r1, sn*s.i0 + c*s.i1};
+}
+
+/// (-i Z/2) s or (-i Y/2) s: d/da of R(a) s' is generator(R(a) s').
+__device__ __forceinline__ Amp generator(bool is_z, Amp s) {
+    if (is_z) return {0.5f*s.i0, -0.5f*s.r0, -0.5f*s.i1, 0.5f*s.r1};
+    return {-0.5f*s.r1, -0.5f*s.i1, 0.5f*s.r0, 0.5f*s.i0};
+}
+
+__device__ __forceinline__ Amp pauli_x(Amp s) { return {s.r1, s.i1, s.r0, s.i0}; }
+__device__ __forceinline__ Amp pauli_z(Amp s) { return {s.r0, s.i0, -s.r1, -s.i1}; }
+
+__device__ __forceinline__ float dot(Amp a, Amp s) {
+    return a.r0*s.r0 + a.i0*s.i0 + a.r1*s.r1 + a.i1*s.i1;
+}
+
+/// s + k * a
+__device__ __forceinline__ Amp axpy(float k, Amp a, Amp s) {
+    return {s.r0 + k*a.r0, s.i0 + k*a.i0, s.r1 + k*a.r1, s.i1 + k*a.i1};
+}
+
+/// psi <- U psi ; dpsi <- U dpsi + adot * generator(U psi)
+__device__ __forceinline__ void gate_forward(
+    bool is_z, Amp& psi, Amp& dpsi, float c, float sn, float adot)
+{
+    psi  = rotate(is_z, psi, c, sn);
+    dpsi = axpy(adot, generator(is_z, psi), rotate(is_z, dpsi, c, sn));
+}
+
+/// At the output of the gate, g = <A, gen(psi)> is dphi/da and
+/// h = <dA, gen(psi)> + <A, gen(dpsi)> is (H adot)_a; then the gate is
+/// un-applied from all four vectors.
+__device__ __forceinline__ void gate_reverse(
+    bool is_z, Amp& psi, Amp& dpsi, Amp& A, Amp& dA,
+    float c, float sn, float adot, float& g, float& h)
+{
+    Amp gen_psi = generator(is_z, psi);
+    g = dot(A, gen_psi);
+    h = dot(dA, gen_psi) + dot(A, generator(is_z, dpsi));
+    dpsi = rotate(is_z, axpy(-adot, gen_psi, dpsi), c, -sn);
+    psi  = rotate(is_z, psi, c, -sn);
+    dA   = rotate(is_z, axpy(-adot, generator(is_z, A), dA), c, -sn);
+    A    = rotate(is_z, A, c, -sn);
+}
+
+template <int ANSATZ, int BLOCK_B>
+__global__ void cute_second_order_kernel(
+    const float* __restrict__ x_ptr,
+    const float* __restrict__ theta_ptr,
+    const float* __restrict__ pw_ptr,
+    const float* __restrict__ pb_ptr,
+    const float* __restrict__ grad_out_ptr,
+    const float* __restrict__ v_x_ptr,
+    const float* __restrict__ v_theta_ptr,
+    const float* __restrict__ v_pw_ptr,
+    const float* __restrict__ v_pb_ptr,
+    float* __restrict__ c_x_ptr,
+    float* __restrict__ c_theta_ptr,
+    float* __restrict__ c_pw_ptr,
+    float* __restrict__ c_pb_ptr,
+    float* __restrict__ c_g_ptr,
+    int batch_size, int in_dim, int out_dim, int reps,
+    bool with_w, bool fast_measure)
+{
+    extern __shared__ float smem[];
+
+    int pid_oi = blockIdx.x, pid_b = blockIdx.y, tid = threadIdx.x;
+    int idx_i = pid_oi % in_dim, idx_o = pid_oi / in_dim;
+    if (idx_o >= out_dim) return;
+
+    // theta angles of one circuit, flat and in gate order:
+    // pz (reps+1, 2), rpz (reps+1, 1), real (reps, 1)
+    int n_theta = (ANSATZ == ANSATZ_PZ) ? 2 * (reps + 1)
+                : (ANSATZ == ANSATZ_RPZ) ? reps + 1 : reps;
+    int n_oi = out_dim * in_dim;
+
+    auto gTheta  = make_tensor(make_gmem_ptr(theta_ptr),   ROWMAJOR2(n_oi, n_theta));
+    auto gVTheta = make_tensor(make_gmem_ptr(v_theta_ptr), ROWMAJOR2(n_oi, n_theta));
+    auto gCTheta = make_tensor(make_gmem_ptr(c_theta_ptr), ROWMAJOR2(n_oi, n_theta));
+    auto gPW  = make_tensor(make_gmem_ptr(pw_ptr),   ROWMAJOR2(n_oi, reps));
+    auto gPB  = make_tensor(make_gmem_ptr(pb_ptr),   ROWMAJOR2(n_oi, reps));
+    auto gVPW = make_tensor(make_gmem_ptr(v_pw_ptr), ROWMAJOR2(n_oi, reps));
+    auto gVPB = make_tensor(make_gmem_ptr(v_pb_ptr), ROWMAJOR2(n_oi, reps));
+    auto gCPW = make_tensor(make_gmem_ptr(c_pw_ptr), ROWMAJOR2(n_oi, reps));
+    auto gCPB = make_tensor(make_gmem_ptr(c_pb_ptr), ROWMAJOR2(n_oi, reps));
+    auto gX   = make_tensor(make_gmem_ptr(x_ptr),    ROWMAJOR2(batch_size, in_dim));
+    auto gVX  = make_tensor(make_gmem_ptr(v_x_ptr),  ROWMAJOR2(batch_size, in_dim));
+    auto gCX  = make_tensor(make_gmem_ptr(c_x_ptr),  ROWMAJOR2(batch_size, in_dim));
+    auto gGradOut = make_tensor(make_gmem_ptr(grad_out_ptr),
+                      ROWMAJOR3(batch_size, out_dim, in_dim));
+    auto gCG = make_tensor(make_gmem_ptr(c_g_ptr),
+                 ROWMAJOR3(batch_size, out_dim, in_dim));
+
+    // Shared trig cache of the theta half-angles, as in the backward kernels
+    float* s_cos = smem;
+    float* s_sin = smem + n_theta;
+    float* s_reduce = smem + 2 * n_theta;  // NUM_WARPS floats
+
+    if (tid == 0) {
+        for (int k = 0; k < n_theta; k++)
+            __sincosf(gTheta(pid_oi, k) * 0.5f, &s_sin[k], &s_cos[k]);
+    }
+    __syncthreads();
+
+    int b = pid_b * BLOCK_B + tid;
+    bool valid = b < batch_size;
+    float x_val = valid ? gX(b, idx_i) : 0.0f;
+    float v_x   = valid ? gVX(b, idx_i) : 0.0f;
+    float go    = valid ? gGradOut(b, idx_o, idx_i) : 0.0f;
+
+    Amp psi = {INV_SQRT2, 0.0f, INV_SQRT2, 0.0f}, dpsi = {0.0f, 0.0f, 0.0f, 0.0f};
+    Amp A, dA;
+    float c_x_local = 0.0f;
+
+    // Half-angle trig and tangent of the encoding angle of repetition l
+    auto encoding = [&](int l, float& ce, float& se, float& adot) {
+        float enc = x_val;
+        adot = v_x;
+        if (with_w) {
+            float w = gPW(pid_oi, l);
+            enc  = w * x_val + gPB(pid_oi, l);
+            adot = w * v_x + x_val * gVPW(pid_oi, l) + gVPB(pid_oi, l);
+        }
+        __sincosf(enc * 0.5f, &se, &ce);
+    };
+    auto theta_forward = [&](bool is_z, int k) {
+        gate_forward(is_z, psi, dpsi, s_cos[k], s_sin[k], gVTheta(pid_oi, k));
+    };
+    auto encoding_forward = [&](bool is_z, int l) {
+        float ce, se, adot;
+        encoding(l, ce, se, adot);
+        gate_forward(is_z, psi, dpsi, ce, se, adot);
+    };
+    auto theta_reverse = [&](bool is_z, int k) {
+        float g, h;
+        gate_reverse(is_z, psi, dpsi, A, dA, s_cos[k], s_sin[k], gVTheta(pid_oi, k), g, h);
+        block_reduce_atomic_add<BLOCK_B>(go * h, valid, s_reduce, &gCTheta(pid_oi, k));
+    };
+    auto encoding_reverse = [&](bool is_z, int l) {
+        float ce, se, adot, g, h;
+        encoding(l, ce, se, adot);
+        gate_reverse(is_z, psi, dpsi, A, dA, ce, se, adot, g, h);
+        g *= go;
+        h *= go;
+        if (with_w) {
+            block_reduce_atomic_add<BLOCK_B>(x_val * h + g * v_x, valid, s_reduce,
+                &gCPW(pid_oi, l));
+            block_reduce_atomic_add<BLOCK_B>(h, valid, s_reduce, &gCPB(pid_oi, l));
+            c_x_local += gPW(pid_oi, l) * h + g * gVPW(pid_oi, l);
+        } else {
+            c_x_local += h;
+        }
+    };
+
+    // ── Phase 1: Forward sweep ──
+    for (int l = 0; l < reps; l++) {
+        if constexpr (ANSATZ == ANSATZ_PZ) {
+            theta_forward(true, 2 * l);
+            theta_forward(false, 2 * l + 1);
+            encoding_forward(true, l);
+        } else if constexpr (ANSATZ == ANSATZ_RPZ) {
+            theta_forward(false, l);
+            encoding_forward(true, l);
+        } else {
+            psi = pauli_x(psi); dpsi = pauli_x(dpsi);
+            theta_forward(false, l);
+            psi = pauli_z(psi); dpsi = pauli_z(dpsi);
+            encoding_forward(false, l);
+        }
+    }
+    if constexpr (ANSATZ == ANSATZ_PZ) {
+        theta_forward(true, 2 * reps);
+        theta_forward(false, 2 * reps + 1);
+    } else if constexpr (ANSATZ == ANSATZ_RPZ) {
+        theta_forward(false, reps);
+    }
+
+    // ── Phase 2: Measurement adjoint A = dphi/dpsi and its tangent dA ──
+    if (fast_measure) {
+        float an = sqrtf(psi.r0*psi.r0 + psi.i0*psi.i0);
+        float bn = sqrtf(psi.r1*psi.r1 + psi.i1*psi.i1);
+        float ia = (an > 1e-30f) ? 1.0f / an : 0.0f;
+        float ib = (bn > 1e-30f) ? 1.0f / bn : 0.0f;
+        float u0 = psi.r0 * ia, w0 = psi.i0 * ia, u1 = psi.r1 * ib, w1 = psi.i1 * ib;
+        A = {u0, w0, -u1, -w1};
+        // The tangent of a unit phase is the part of dpsi orthogonal to it,
+        // over the modulus.  Written with the orthogonal direction (w, -u) it
+        // is exactly zero for real amplitudes (the real ansatz).
+        float qa = (w0 * dpsi.r0 - u0 * dpsi.i0) * ia;
+        float qb = (w1 * dpsi.r1 - u1 * dpsi.i1) * ib;
+        dA = {w0 * qa, -u0 * qa, -w1 * qb, u1 * qb};
+    } else {
+        A  = {2.0f * psi.r0, 2.0f * psi.i0, -2.0f * psi.r1, -2.0f * psi.i1};
+        dA = {2.0f * dpsi.r0, 2.0f * dpsi.i0, -2.0f * dpsi.r1, -2.0f * dpsi.i1};
+    }
+    if (valid) gCG(b, idx_o, idx_i) = dot(A, dpsi);
+
+    // ── Phase 3: Reverse sweep ──
+    if constexpr (ANSATZ == ANSATZ_PZ) {
+        theta_reverse(false, 2 * reps + 1);
+        theta_reverse(true, 2 * reps);
+    } else if constexpr (ANSATZ == ANSATZ_RPZ) {
+        theta_reverse(false, reps);
+    }
+    for (int l = reps - 1; l >= 0; l--) {
+        if constexpr (ANSATZ == ANSATZ_PZ) {
+            encoding_reverse(true, l);
+            theta_reverse(false, 2 * l + 1);
+            theta_reverse(true, 2 * l);
+        } else if constexpr (ANSATZ == ANSATZ_RPZ) {
+            encoding_reverse(true, l);
+            theta_reverse(false, l);
+        } else {
+            encoding_reverse(false, l);
+            psi = pauli_z(psi); dpsi = pauli_z(dpsi); A = pauli_z(A); dA = pauli_z(dA);
+            theta_reverse(false, l);
+            psi = pauli_x(psi); dpsi = pauli_x(dpsi); A = pauli_x(A); dA = pauli_x(dA);
+        }
+    }
+
+    // c_x: atomic because multiple (o,i) programs accumulate to the same x element
+    if (valid && c_x_local != 0.0f) atomicAdd(&gCX(b, idx_i), c_x_local);
+}
+
+// ====================================================================
 // Host launcher helpers
 // ====================================================================
 
@@ -1185,16 +1435,16 @@ static int select_block_b(int n_oi, int batch, int base = 32) {
 }
 
 // One launch protocol for every block-tiled kernel (forward and backward
-// are structurally identical; T is the I/O type for forwards and the state
-// checkpoint type for backwards).
+// are structurally identical; T is the I/O type for forwards, the state
+// checkpoint type for backwards and the ansatz for the second-order kernel).
 //
 // Launch on the current CUDA stream (at::cuda::getCurrentCUDAStream) so the
 // kernel is captured correctly by torch.cuda.CUDAGraph. Without the explicit
 // stream the launch lands on the null stream and CUDA graphs silently drop it.
 //
 // A zero-extent grid is an invalid launch configuration, so skip the launch
-// (and its check) when either extent is empty rather than making each of the
-// six launchers guard for itself.
+// (and its check) when either extent is empty rather than making each
+// launcher guard for itself.
 //
 // cudaGetLastError() returns the last error from ANY prior call on this
 // thread, so a stale one is consumed before launching: without that the check
@@ -1297,6 +1547,17 @@ static inline void check_backward_inputs(
         "CuTe solver: grad_output shape ", grad_output.sizes(),
         " must be (batch, out_dim, in_dim) = (", x.size(0), ", ", theta.size(0),
         ", ", x.size(1), ")");
+}
+
+/// The second-order kernel reads the cotangent of a gradient through the view
+/// of the tensor that gradient belongs to, so the two shapes have to agree.
+static inline void check_cotangent(
+    const torch::Tensor& v, const char* name,
+    const torch::Tensor& primal, const torch::Tensor& x)
+{
+    check_on_device(v, name, x);
+    TORCH_CHECK(v.sizes() == primal.sizes(),
+        "CuTe solver: ", name, " shape ", v.sizes(), " must be ", primal.sizes());
 }
 
 /// Ceil-div of batch into grid.y blocks, in 64-bit on the untruncated
@@ -1725,6 +1986,78 @@ std::vector<torch::Tensor> cute_real_backward(
             preacts_trainable ? grad_pb : torch::Tensor()};
 }
 
+/// The backward of the three launchers above: for the cotangents v of
+/// (grad_x, grad_theta, grad_pw, grad_pb) returns the cotangents
+/// {c_x, c_theta, c_pw, c_pb, c_G} of x, theta, pw, pb and grad_output.
+/// Computes in float32 and stores no state checkpoints.
+template <int ANSATZ>
+std::vector<torch::Tensor> cute_second_order(
+    torch::Tensor x, torch::Tensor theta,
+    torch::Tensor pw, torch::Tensor pb,
+    torch::Tensor grad_output,
+    torch::Tensor v_x, torch::Tensor v_theta,
+    torch::Tensor v_pw, torch::Tensor v_pb,
+    bool preacts_trainable, bool fast_measure)
+{
+    // rpz always reads the pre-activations
+    bool with_w = preacts_trainable || ANSATZ == ANSATZ_RPZ;
+    int batch = x.size(0), in_dim = x.size(1);
+    int out_dim = theta.size(0);
+    int reps = theta.size(2) - (ANSATZ == ANSATZ_REAL ? 0 : 1);
+    check_backward_inputs(x, theta, pw, pb, grad_output, reps);
+    check_cotangent(v_x, "v_x", x, x);
+    check_cotangent(v_theta, "v_theta", theta, x);
+    if (with_w) {
+        check_cotangent(v_pw, "v_pw", pw, x);
+        check_cotangent(v_pb, "v_pb", pb, x);
+    }
+
+    x = prep(x, torch::kFloat32);
+    theta = prep(theta, torch::kFloat32);
+    pw = prep(pw, torch::kFloat32);
+    pb = prep(pb, torch::kFloat32);
+    grad_output = prep(grad_output, torch::kFloat32);
+    v_x = prep(v_x, torch::kFloat32);
+    v_theta = prep(v_theta, torch::kFloat32);
+    v_pw = prep(v_pw, torch::kFloat32);
+    v_pb = prep(v_pb, torch::kFloat32);
+
+    int n_oi = out_dim * in_dim;
+    int block_b = select_block_b(n_oi, batch);
+    int n_b_blk = checked_n_b_blocks(x.size(0), block_b);
+    // As in the kernel
+    int n_theta = (ANSATZ == ANSATZ_PZ) ? 2 * (reps + 1)
+                : (ANSATZ == ANSATZ_RPZ) ? reps + 1 : reps;
+    int num_warps = (block_b + 31) / 32;
+    int smem = checked_smem_bytes(
+        ((int64_t)2 * n_theta + num_warps) * sizeof(float), reps, x.device().index());
+
+    auto opts = torch::TensorOptions().device(x.device()).dtype(torch::kFloat32);
+    auto c_x     = torch::zeros({batch, in_dim}, opts);
+    auto c_theta = torch::zeros_like(theta);
+    auto c_pw    = with_w ? torch::zeros_like(pw) : torch::zeros({1}, opts);
+    auto c_pb    = with_w ? torch::zeros_like(pb) : torch::zeros({1}, opts);
+    auto c_g     = torch::empty({batch, out_dim, in_dim}, opts);
+
+    dim3 grid(n_oi, n_b_blk);
+
+    DISPATCH_BLOCK_B(block_b, ANSATZ, cute_second_order_kernel, grid, smem,
+        x.data_ptr<float>(), theta.data_ptr<float>(),
+        pw.data_ptr<float>(), pb.data_ptr<float>(),
+        grad_output.data_ptr<float>(),
+        v_x.data_ptr<float>(), v_theta.data_ptr<float>(),
+        v_pw.data_ptr<float>(), v_pb.data_ptr<float>(),
+        c_x.data_ptr<float>(), c_theta.data_ptr<float>(),
+        c_pw.data_ptr<float>(), c_pb.data_ptr<float>(),
+        c_g.data_ptr<float>(),
+        batch, in_dim, out_dim, reps, with_w, fast_measure);
+
+    return {c_x, c_theta,
+            with_w ? c_pw : torch::Tensor(),
+            with_w ? c_pb : torch::Tensor(),
+            c_g};
+}
+
 #undef DISPATCH_BLOCK_B
 
 // ====================================================================
@@ -1745,6 +2078,8 @@ std::vector<torch::Tensor> cute_linear_backward(
 // extension via setup.py's sources list).
 torch::Tensor cute_activation_forward(torch::Tensor x, int kind_int);
 torch::Tensor cute_activation_backward(torch::Tensor grad_y, torch::Tensor x, int kind_int);
+torch::Tensor cute_activation_backward2(torch::Tensor v, torch::Tensor grad_y,
+                                        torch::Tensor x, int kind_int);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("pz_forward",    &cute_pz_forward,    "CuTe PZ forward");
@@ -1753,10 +2088,18 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("rpz_backward",  &cute_rpz_backward,  "CuTe RPZ backward");
     m.def("real_forward",  &cute_real_forward,   "CuTe Real forward");
     m.def("real_backward", &cute_real_backward,  "CuTe Real backward");
+    m.def("pz_second_order",   &cute_second_order<ANSATZ_PZ>,
+          "CuTe PZ second-order pass (backward of pz_backward)");
+    m.def("rpz_second_order",  &cute_second_order<ANSATZ_RPZ>,
+          "CuTe RPZ second-order pass (backward of rpz_backward)");
+    m.def("real_second_order", &cute_second_order<ANSATZ_REAL>,
+          "CuTe Real second-order pass (backward of real_backward)");
     m.def("activation_forward",  &cute_activation_forward,
           "CuTe pointwise activation forward (silu/gelu/relu/tanh/sigmoid)");
     m.def("activation_backward", &cute_activation_backward,
           "CuTe pointwise activation backward (silu/gelu/relu/tanh/sigmoid)");
+    m.def("activation_backward2", &cute_activation_backward2,
+          "CuTe pointwise activation second-order backward (v * grad_y * act''(x))");
     m.def("linear_forward",  &cute_linear_forward,  "CuTe Linear forward");
     m.def("linear_backward", &cute_linear_backward, "CuTe Linear backward");
 }
