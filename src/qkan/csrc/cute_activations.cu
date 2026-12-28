@@ -140,6 +140,48 @@ __device__ __forceinline__ float sigmoid_bwd(float x, float gy) {
     return gy * (s * (1.0f - s));
 }
 
+// Second order: vg * act''(x), the cotangent of x for a cotangent v of the
+// backward's result, with vg = v * gy.  Relu's is zero.
+
+__device__ __forceinline__ float silu_bwd2(float x, float vg) {
+    // d²y/dx² = sigmoid'(x) * (2 + x * (1 - 2 sigmoid(x)))
+    float s = 1.0f / (1.0f + __expf(-x));
+    return vg * (s * (1.0f - s) * (2.0f + x * (1.0f - 2.0f * s)));
+}
+
+__device__ __forceinline__ float gelu_exact_bwd2(float x, float vg) {
+    // d²y/dx² = φ(x) * (2 - x²), since φ'(x) = -x φ(x)
+    float x2 = x * x;
+    return vg * (INV_SQRT_2PI * __expf(-0.5f * x2) * (2.0f - x2));
+}
+
+__device__ __forceinline__ float gelu_tanh_bwd2(float x, float vg) {
+    // With u, t, du/dx as in gelu_tanh_bwd and d²u/dx² = √(2/π) * 6*0.044715*x:
+    // d²y/dx² = (1 - t²) * (du/dx + x * (0.5 * d²u/dx² - t * (du/dx)²))
+    float x2 = x * x;
+    float u  = SQRT_2_OVER_PI * (x + GELU_C * x2 * x);
+    float t  = tanhf(u);
+    float dudx     = SQRT_2_OVER_PI * (1.0f + 3.0f * GELU_C * x2);
+    float half_d2u = SQRT_2_OVER_PI * 3.0f * GELU_C * x;
+    // 1 - t² goes in before the factors that grow with x: once tanh saturates
+    // the result is 0 as far out as gelu_tanh_bwd's, not 0 * inf.
+    float sech2 = 1.0f - t * t;
+    float a     = sech2 * dudx;
+    return vg * (a + x * (sech2 * half_d2u - t * a * dudx));
+}
+
+__device__ __forceinline__ float tanh_bwd2(float x, float vg) {
+    // d²y/dx² = -2 tanh(x) (1 - tanh²(x))
+    float t = tanhf(x);
+    return vg * (-2.0f * t * (1.0f - t * t));
+}
+
+__device__ __forceinline__ float sigmoid_bwd2(float x, float vg) {
+    // d²y/dx² = sigmoid'(x) * (1 - 2 sigmoid(x))
+    float s = 1.0f / (1.0f + __expf(-x));
+    return vg * (s * (1.0f - s) * (1.0f - 2.0f * s));
+}
+
 // ====================================================================
 // Pointwise math dispatch (compile-time)
 // ====================================================================
@@ -162,6 +204,16 @@ __device__ __forceinline__ float act_bwd(float x, float gy) {
     else if constexpr (KIND == ActKind::Relu)      return relu_bwd(x, gy);
     else if constexpr (KIND == ActKind::Tanh)      return tanh_bwd(x, gy);
     else /* Sigmoid */                             return sigmoid_bwd(x, gy);
+}
+
+template <ActKind KIND>
+__device__ __forceinline__ float act_bwd2(float x, float vg) {
+    if      constexpr (KIND == ActKind::Silu)      return silu_bwd2(x, vg);
+    else if constexpr (KIND == ActKind::GeluExact) return gelu_exact_bwd2(x, vg);
+    else if constexpr (KIND == ActKind::GeluTanh)  return gelu_tanh_bwd2(x, vg);
+    else if constexpr (KIND == ActKind::Relu)      return 0.0f;
+    else if constexpr (KIND == ActKind::Tanh)      return tanh_bwd2(x, vg);
+    else /* Sigmoid */                             return sigmoid_bwd2(x, vg);
 }
 
 // ====================================================================
@@ -252,6 +304,21 @@ __global__ void cute_act_bwd_kernel_tail(
     int64_t idx = n_start + (int64_t)blockIdx.x * BLOCK_B + threadIdx.x;
     if (idx >= n) return;
     grad_x_ptr[idx] = IOT(act_bwd<KIND>(float(x_ptr[idx]), float(grad_y_ptr[idx])));
+}
+
+// Second order.  One element per thread, as in the tail kernels.
+template <typename IOT, ActKind KIND>
+__global__ void cute_act_bwd2_kernel(
+    const IOT* __restrict__ x_ptr,
+    const IOT* __restrict__ grad_y_ptr,
+    const IOT* __restrict__ v_ptr,
+    IOT* __restrict__ c_x_ptr,
+    int64_t n)
+{
+    int64_t idx = (int64_t)blockIdx.x * BLOCK_B + threadIdx.x;
+    if (idx >= n) return;
+    c_x_ptr[idx] = IOT(act_bwd2<KIND>(
+        float(x_ptr[idx]), float(v_ptr[idx]) * float(grad_y_ptr[idx])));
 }
 
 // ====================================================================
@@ -347,6 +414,15 @@ static inline void launch_bwd(ActKind kind, const IOT* x, const IOT* gy,
     }
 }
 
+template <typename IOT>
+static inline void launch_bwd2(ActKind kind, const IOT* x, const IOT* gy,
+                               const IOT* v, IOT* cx, int64_t n,
+                               cudaStream_t stream) {
+    C10_CUDA_CLEAR_ERROR();  // as in launch_fwd
+    dim3 grid(static_cast<unsigned int>((n + BLOCK_B - 1) / BLOCK_B));
+    DISPATCH_KIND(kind, IOT, cute_act_bwd2_kernel, grid, n, x, gy, v, cx, n);
+}
+
 torch::Tensor cute_activation_forward(torch::Tensor x, int kind_int) {
     TORCH_CHECK(x.is_cuda(), "x must be CUDA");
     auto x_c = x.is_contiguous() ? x : x.contiguous();
@@ -408,6 +484,48 @@ torch::Tensor cute_activation_backward(torch::Tensor grad_y, torch::Tensor x, in
         TORCH_CHECK(false, "CuTe activation backward: unsupported dtype ", dt);
     }
     return gx;
+}
+
+// c_x = v * grad_y * act''(x): the cotangent of x for a cotangent v of
+// cute_activation_backward's result.
+torch::Tensor cute_activation_backward2(torch::Tensor v, torch::Tensor grad_y,
+                                        torch::Tensor x, int kind_int) {
+    TORCH_CHECK(x.is_cuda() && grad_y.is_cuda() && v.is_cuda(), "tensors must be CUDA");
+    TORCH_CHECK(x.scalar_type() == grad_y.scalar_type() && x.scalar_type() == v.scalar_type(),
+                "x, grad_y and v must have the same dtype");
+    TORCH_CHECK(grad_y.device() == x.device() && v.device() == x.device(),
+                "CuTe activation second-order backward: grad_y is on ", grad_y.device(),
+                " and v on ", v.device(), " but x is on ", x.device());
+    // The element count is taken from x, as in the backward.
+    TORCH_CHECK(grad_y.sizes() == x.sizes() && v.sizes() == x.sizes(),
+                "CuTe activation second-order backward: grad_y shape ", grad_y.sizes(),
+                " and v shape ", v.sizes(), " must match x shape ", x.sizes());
+    auto x_c  = x.is_contiguous() ? x : x.contiguous();
+    auto gy_c = grad_y.is_contiguous() ? grad_y : grad_y.contiguous();
+    auto v_c  = v.is_contiguous() ? v : v.contiguous();
+    int64_t n = x_c.numel();
+    auto cx = torch::empty_like(x_c);
+    if (n == 0) return cx;
+
+    ActKind kind = to_act_kind(kind_int);
+    auto stream = at::cuda::getCurrentCUDAStream();
+
+    auto dt = x_c.scalar_type();
+    if (dt == torch::kBFloat16) {
+        launch_bwd2<bf16_t>(kind,
+            reinterpret_cast<const bf16_t*>(x_c.data_ptr()),
+            reinterpret_cast<const bf16_t*>(gy_c.data_ptr()),
+            reinterpret_cast<const bf16_t*>(v_c.data_ptr()),
+            reinterpret_cast<bf16_t*>(cx.data_ptr()),
+            n, stream);
+    } else if (dt == torch::kFloat32) {
+        launch_bwd2<float>(kind,
+            x_c.data_ptr<float>(), gy_c.data_ptr<float>(), v_c.data_ptr<float>(),
+            cx.data_ptr<float>(), n, stream);
+    } else {
+        TORCH_CHECK(false, "CuTe activation second-order backward: unsupported dtype ", dt);
+    }
+    return cx;
 }
 
 #undef DISPATCH_KIND

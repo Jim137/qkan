@@ -392,6 +392,91 @@ def cute_real_backward(
     return tuple(results)
 
 
+_SECOND_ORDER_KERNELS = {
+    "pz_encoding": "pz_second_order",
+    "pz": "pz_second_order",
+    "rpz_encoding": "rpz_second_order",
+    "rpz": "rpz_second_order",
+    "real": "real_second_order",
+}
+
+
+def _second_order_kernel(name: str):
+    """The second-order kernel ``name`` of the extension. One built before
+    these kernels has none of them."""
+    kernel = getattr(_get_ext(), name, None)
+    if kernel is None:
+        raise RuntimeError(
+            "this build of the CuTe extension (qkan._C) has no second-order "
+            "kernels, so the gradients of the cute solver and of CuTeActivation "
+            "cannot be differentiated; rebuild it with QKAN_FORCE_BUILD=TRUE pip "
+            "install --no-build-isolation -e .[cute]"
+        )
+    return kernel
+
+
+def cute_second_order(
+    ansatz: str,
+    x: torch.Tensor,
+    theta: torch.Tensor,
+    preacts_w: torch.Tensor,
+    preacts_b: torch.Tensor,
+    grad_output: torch.Tensor,
+    v_x: torch.Tensor | None,
+    v_theta: torch.Tensor | None,
+    v_pw: torch.Tensor | None,
+    v_pb: torch.Tensor | None,
+    preacts_trainable: bool,
+    fast_measure: bool = True,
+    c_dtype: torch.dtype = torch.float32,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor,
+]:
+    """The backward of ``cute_{pz,rpz,real}_backward``.
+
+    ``v_x``, ``v_theta``, ``v_pw`` and ``v_pb`` are the cotangents of the four
+    gradients those return (None is zero). Returns the cotangents of ``x``,
+    ``theta``, ``preacts_w``, ``preacts_b`` and ``grad_output``, in float32;
+    those of the pre-activations are None where their gradients are.
+
+    The kernel computes in float32 at the inputs the backward kernels see
+    (rounded to bf16 for a bf16 or fp8 ``c_dtype``) and stores no states.
+    """
+    io_dtype = _resolve_io_dtype(c_dtype)
+    kernel = _second_order_kernel(_SECOND_ORDER_KERNELS[ansatz])
+
+    def cotangent(v, primal):
+        return torch.zeros_like(primal, dtype=torch.float32) if v is None else v
+
+    if preacts_trainable or ansatz in ("rpz_encoding", "rpz"):
+        preacts_w = preacts_w.to(io_dtype)
+        preacts_b = preacts_b.to(io_dtype)
+        v_pw = cotangent(v_pw, preacts_w)
+        v_pb = cotangent(v_pb, preacts_b)
+    else:
+        # The kernel reads neither the pre-activations nor their cotangents:
+        # any tensor stands in.
+        v_pw, v_pb = preacts_w, preacts_b
+    results = kernel(
+        x.to(io_dtype),
+        theta.to(io_dtype),
+        preacts_w,
+        preacts_b,
+        grad_output,
+        cotangent(v_x, x),
+        cotangent(v_theta, theta),
+        v_pw,
+        v_pb,
+        preacts_trainable,
+        fast_measure,
+    )
+    return tuple(results)
+
+
 # ---------------------------------------------------------------------------
 # Pointwise activation kernels (used by QKANLayer's base path)
 # ---------------------------------------------------------------------------
@@ -458,6 +543,27 @@ def cute_activation_backward(
     del c_dtype
     ext = _get_ext()
     return ext.activation_backward(grad_y, x, _activation_kind_int(kind))
+
+
+def cute_activation_backward2(
+    v: torch.Tensor,
+    grad_y: torch.Tensor,
+    x: torch.Tensor,
+    kind: str,
+) -> torch.Tensor:
+    """CuTe pointwise activation second-order backward.
+
+    Returns ``v * grad_y * act''(x)``, the cotangent of ``x`` for the
+    cotangent ``v`` of :func:`cute_activation_backward`'s result.
+
+    Args:
+        v: cotangent of the gradient, same shape/dtype as ``x``.
+        grad_y: upstream gradient the gradient was computed from.
+        x: forward input.
+        kind: see :func:`cute_activation_forward`.
+    """
+    kernel = _second_order_kernel("activation_backward2")
+    return kernel(v, grad_y, x, _activation_kind_int(kind))
 
 
 # ---------------------------------------------------------------------------

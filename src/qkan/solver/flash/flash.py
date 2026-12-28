@@ -16,12 +16,8 @@
 import torch
 
 from .._base import QKANSolver, register
-from .._utils import (
-    _cast_grads_to_dtype,
-    _first_order_only,
-    check_ansatz,
-    check_c_dtype,
-)
+from .._double_backward import SolverKernels, solver_gradients
+from .._utils import _cast_grads_to_dtype, check_ansatz, check_c_dtype
 from .launch_policy import DEFAULT_POLICY_NAME
 
 try:
@@ -34,6 +30,7 @@ try:
         triton_rpz_backward,
         triton_rpz_forward,
     )
+    from .second_order import triton_second_order
 
     _FLASH_AVAILABLE = True
 except ImportError:
@@ -75,11 +72,70 @@ def _check_flash(ansatz, c_dtype: torch.dtype) -> None:
         )
 
 
-_NO_SECOND_DERIVATIVES = (
-    "the flash solver has no second derivatives, so its gradients cannot be "
-    "differentiated; use solver='exact' for higher-order gradients, or "
-    "solver='te' for a loss on a derivative in the layer input"
-)
+def _flash_backward(x, theta, preacts_w, preacts_b, grad_output, options):
+    """(grad_x, grad_theta, grad_pw, grad_pb) from the backward kernel of the ansatz."""
+    preacts_trainable, fast_measure, c_dtype, ansatz, pz_launch = options
+    if ansatz in ("pz_encoding", "pz"):
+        grad_x, grad_theta, grad_pw, grad_pb = triton_pz_backward(
+            x,
+            theta,
+            preacts_w,
+            preacts_b,
+            grad_output,
+            preacts_trainable,
+            fast_measure,
+            c_dtype=c_dtype,
+            launch=pz_launch,
+        )
+    elif ansatz in ("rpz_encoding", "rpz"):
+        grad_x, grad_theta, grad_pw, grad_pb = triton_rpz_backward(
+            x,
+            theta,
+            preacts_w,
+            preacts_b,
+            grad_output,
+            fast_measure,
+            c_dtype=c_dtype,
+        )
+    elif ansatz == "real":
+        grad_x, grad_theta, grad_pw, grad_pb = triton_real_backward(
+            x,
+            theta,
+            preacts_w,
+            preacts_b,
+            grad_output,
+            preacts_trainable,
+            fast_measure,
+            c_dtype=c_dtype,
+        )
+    else:
+        raise ValueError(f"Unsupported ansatz for flash backward: {ansatz}")
+
+    if c_dtype in (torch.bfloat16, torch.float8_e4m3fn):
+        grad_x, grad_theta, grad_pw, grad_pb = _cast_grads_to_dtype(
+            grad_x, grad_theta, grad_pw, grad_pb, x.dtype
+        )
+    return grad_x, grad_theta, grad_pw, grad_pb
+
+
+def _flash_second_order(x, theta, preacts_w, preacts_b, grad_output, v, options):
+    """(c_x, c_theta, c_pw, c_pb, c_grad_output) from the second-order kernel."""
+    preacts_trainable, fast_measure, c_dtype, ansatz, _ = options
+    return triton_second_order(
+        ansatz,
+        x,
+        theta,
+        preacts_w,
+        preacts_b,
+        grad_output,
+        *v,
+        preacts_trainable,
+        fast_measure,
+        c_dtype=c_dtype,
+    )
+
+
+_KERNELS = SolverKernels("flash", _flash_backward, _flash_second_order)
 
 
 class _FlashFunction(torch.autograd.Function):
@@ -148,54 +204,18 @@ class _FlashFunction(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_output):
-        x, theta, preacts_w, preacts_b = ctx.saved_tensors
-        ansatz = ctx.ansatz
-
-        if ansatz in ("pz_encoding", "pz"):
-            grad_x, grad_theta, grad_pw, grad_pb = triton_pz_backward(
-                x,
-                theta,
-                preacts_w,
-                preacts_b,
-                grad_output,
+        # Under create_graph=True the gradients can be differentiated in turn.
+        grads = solver_gradients(
+            _KERNELS,
+            *ctx.saved_tensors,
+            grad_output,
+            (
                 ctx.preacts_trainable,
                 ctx.fast_measure,
-                c_dtype=ctx.c_dtype,
-                launch=ctx.pz_launch,
-            )
-        elif ansatz in ("rpz_encoding", "rpz"):
-            grad_x, grad_theta, grad_pw, grad_pb = triton_rpz_backward(
-                x,
-                theta,
-                preacts_w,
-                preacts_b,
-                grad_output,
-                ctx.fast_measure,
-                c_dtype=ctx.c_dtype,
-            )
-        elif ansatz == "real":
-            grad_x, grad_theta, grad_pw, grad_pb = triton_real_backward(
-                x,
-                theta,
-                preacts_w,
-                preacts_b,
-                grad_output,
-                ctx.preacts_trainable,
-                ctx.fast_measure,
-                c_dtype=ctx.c_dtype,
-            )
-        else:
-            raise ValueError(f"Unsupported ansatz for flash backward: {ansatz}")
-
-        if ctx.c_dtype in (torch.bfloat16, torch.float8_e4m3fn):
-            grad_x, grad_theta, grad_pw, grad_pb = _cast_grads_to_dtype(
-                grad_x, grad_theta, grad_pw, grad_pb, x.dtype
-            )
-
-        grads = _first_order_only(
-            (grad_x, grad_theta, grad_pw, grad_pb),
-            (x, theta, preacts_w, preacts_b, grad_output),
-            _NO_SECOND_DERIVATIVES,
+                ctx.c_dtype,
+                ctx.ansatz,
+                ctx.pz_launch,
+            ),
         )
         return (
             *grads,

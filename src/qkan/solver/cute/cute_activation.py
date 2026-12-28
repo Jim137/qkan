@@ -34,13 +34,14 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from .._utils import _first_order_only
+from .._double_backward import ActivationKernels, activation_gradient
 
 try:
     from .cute_ops import (
         _ACTIVATION_KIND_MAP,
         _CUTE_KERNELS_AVAILABLE,
         cute_activation_backward,
+        cute_activation_backward2,
         cute_activation_forward,
     )
 
@@ -60,6 +61,19 @@ except ImportError:
 __all__ = ["CuTeActivation"]
 
 
+def _backward(grad_y: torch.Tensor, x: torch.Tensor, kind: str) -> torch.Tensor:
+    return cute_activation_backward(grad_y.contiguous(), x, kind, c_dtype=x.dtype)
+
+
+def _backward2(
+    v: torch.Tensor, grad_y: torch.Tensor, x: torch.Tensor, kind: str
+) -> torch.Tensor:
+    return cute_activation_backward2(v, grad_y, x, kind)
+
+
+_KERNELS = ActivationKernels("CuTeActivation", "cute", _backward, _backward2)
+
+
 class _CuTeActivation(torch.autograd.Function):
     """Autograd glue around the cuTe activation kernels."""
 
@@ -76,20 +90,8 @@ class _CuTeActivation(torch.autograd.Function):
         # this automatically, but cast defensively in case autocast intervenes.
         if grad_y.dtype != x.dtype:
             grad_y = grad_y.to(x.dtype)
-        grad_x = cute_activation_backward(
-            grad_y.contiguous(), x, ctx.kind, c_dtype=x.dtype
-        )
-        (grad_x,) = _first_order_only(
-            (grad_x,),
-            # relu's gradient is grad_y where x > 0: constant in x.
-            (grad_y,) if ctx.kind == "relu" else (x, grad_y),
-            "CuTeActivation (the base activation of solver='cute') has no "
-            "second derivatives, so its gradients cannot be differentiated; "
-            "use solver='exact' (or solver='te' for a loss on a derivative in "
-            "the layer input), or a torch.nn activation where this activation "
-            "is used on its own",
-        )
-        return grad_x, None
+        # Under create_graph=True the gradient can be differentiated in turn.
+        return activation_gradient(_KERNELS, x, grad_y, ctx.kind), None
 
 
 class CuTeActivation(nn.Module):

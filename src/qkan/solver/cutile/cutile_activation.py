@@ -19,12 +19,13 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from .._utils import _first_order_only
+from .._double_backward import ActivationKernels, activation_gradient
 
 try:
     from .cutile_activations import (
         _VALID_KINDS,
         cutile_activation_backward,
+        cutile_activation_backward2,
         cutile_activation_forward,
     )
 
@@ -34,6 +35,19 @@ except ImportError:
     _VALID_KINDS = ("silu", "gelu_exact", "gelu_tanh", "relu", "tanh", "sigmoid")
 
 
+def _backward(grad_y: torch.Tensor, x: torch.Tensor, kind: str) -> torch.Tensor:
+    return cutile_activation_backward(grad_y, x, kind, x.dtype)
+
+
+def _backward2(
+    v: torch.Tensor, grad_y: torch.Tensor, x: torch.Tensor, kind: str
+) -> torch.Tensor:
+    return cutile_activation_backward2(v, grad_y, x, kind, x.dtype)
+
+
+_KERNELS = ActivationKernels("CuTileActivation", "cutile", _backward, _backward2)
+
+
 class _CuTileActivation(torch.autograd.Function):
     """Custom autograd function dispatching to cuTile activation kernels."""
 
@@ -41,23 +55,13 @@ class _CuTileActivation(torch.autograd.Function):
     def forward(ctx: Any, x: torch.Tensor, kind: str) -> torch.Tensor:
         ctx.save_for_backward(x)
         ctx.kind = kind
-        ctx.c_dtype = x.dtype
         return cutile_activation_forward(x, kind, x.dtype)
 
     @staticmethod
     def backward(ctx: Any, grad_y: torch.Tensor) -> tuple[torch.Tensor | None, None]:
         (x,) = ctx.saved_tensors
-        (grad_x,) = _first_order_only(
-            (cutile_activation_backward(grad_y, x, ctx.kind, ctx.c_dtype),),
-            # relu's gradient is grad_y where x > 0: constant in x.
-            (grad_y,) if ctx.kind == "relu" else (x, grad_y),
-            "CuTileActivation (the base activation of solver='cutile') has no "
-            "second derivatives, so its gradients cannot be differentiated; "
-            "use solver='exact' (or solver='te' for a loss on a derivative in "
-            "the layer input), or a torch.nn activation where this activation "
-            "is used on its own",
-        )
-        return grad_x, None
+        # Under create_graph=True the gradient can be differentiated in turn.
+        return activation_gradient(_KERNELS, x, grad_y, ctx.kind), None
 
 
 class CuTileActivation(nn.Module):
